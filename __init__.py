@@ -59,7 +59,7 @@ VLM_IMAGE_WIDTH = 1280
 VLM_IMAGE_HEIGHT = 720
 
 
-async def _get_camera_image(hass: HomeAssistant, camera_name: str) -> dict[str, Any]:
+async def _get_camera_image(hass: HomeAssistant, camera_name: str, *, ha_token: str = "") -> dict[str, Any]:
     """Get an image from a camera and return as base64."""
     camera_entity_id = f"camera.{camera_name.lower()}"
     try:
@@ -76,7 +76,7 @@ async def _get_camera_image(hass: HomeAssistant, camera_name: str) -> dict[str, 
         return {"error": str(e)}
 
 
-async def _add_automation(hass: HomeAssistant, tool_args: dict[str, Any]) -> str:
+async def _add_automation(hass: HomeAssistant, tool_args: dict[str, Any], *, ha_token: str = "") -> str:
     """Add an automation to Home Assistant."""
     import aiofiles
 
@@ -151,7 +151,7 @@ async def _add_automation(hass: HomeAssistant, tool_args: dict[str, Any]) -> str
     return f"Added automation {ha_automation_config['id']}"
 
 
-async def _get_entity_history(hass: HomeAssistant, tool_args: dict[str, Any]) -> dict[str, Any]:
+async def _get_entity_history(hass: HomeAssistant, tool_args: dict[str, Any], *, ha_token: str = "") -> dict[str, Any]:
     """Get entity state histories from Home Assistant."""
     friendly_names = tool_args.get("friendly_names", [])
     domains = tool_args.get("domains", [])
@@ -317,7 +317,7 @@ def _create_automation_cleanup_handler(hass: HomeAssistant):
 
 
 async def _get_automation_yaml(
-    hass: HomeAssistant, automation_id: str
+    hass: HomeAssistant, automation_id: str, *, ha_token: str = ""
 ) -> dict[str, Any]:
     """
     Get automation YAML by ID.
@@ -351,7 +351,7 @@ async def _get_automation_yaml(
 
 
 async def _save_automation_yaml(
-    hass: HomeAssistant, automation_id: str, new_yaml: str
+    hass: HomeAssistant, automation_id: str, new_yaml: str, *, ha_token: str = ""
 ) -> dict[str, Any]:
     """
     Save modified automation YAML.
@@ -457,7 +457,7 @@ def _summarize_triggers(automation: dict[str, Any]) -> str:
 
 
 async def _get_automations(
-    hass: HomeAssistant, tool_args: dict[str, Any], addon_client: AddonClient
+    hass: HomeAssistant, tool_args: dict[str, Any], addon_client: AddonClient, *, ha_token: str = ""
 ) -> str:
     """
     Search for automations matching a query using LLM-powered semantic search.
@@ -548,7 +548,7 @@ async def _find_available_timer(hass: HomeAssistant) -> str | None:
 
 
 async def _create_timed_action(
-    hass: HomeAssistant, tool_args: dict[str, Any]
+    hass: HomeAssistant, tool_args: dict[str, Any], *, ha_token: str = ""
 ) -> dict[str, Any]:
     """Create a timer-based automation with coordinated start/stop logic.
 
@@ -768,7 +768,7 @@ async def _create_timed_action(
     }
 
 
-async def _list_active_timers(hass: HomeAssistant) -> dict[str, Any]:
+async def _list_active_timers(hass: HomeAssistant, *, ha_token: str = "") -> dict[str, Any]:
     """List all HGA timers (from the pool) and their status."""
     timers = []
 
@@ -823,7 +823,7 @@ async def _list_active_timers(hass: HomeAssistant) -> dict[str, Any]:
 
 
 async def _cancel_timed_action(
-    hass: HomeAssistant, tool_args: dict[str, Any]
+    hass: HomeAssistant, tool_args: dict[str, Any], *, ha_token: str = ""
 ) -> dict[str, Any]:
     """Cancel an active timer and optionally clean up resources."""
     timer_entity_id = tool_args.get("timer_entity_id", "")
@@ -1103,6 +1103,7 @@ class HGAToolCallbackView(HomeAssistantView):
             data = await request.json()
             tool_name = data.get("tool_name")
             tool_args = data.get("tool_args", {})
+            ha_token = data.get("ha_token", "")
 
             _LOGGER.info(
                 "=== TOOL CALLBACK ===\n"
@@ -1117,13 +1118,13 @@ class HGAToolCallbackView(HomeAssistantView):
             # Handle special internal tools that don't go through LLM API
             if tool_name == "_get_camera_image":
                 camera_name = tool_args.get("camera_name", "")
-                result = await _get_camera_image(self._hass, camera_name)
+                result = await _get_camera_image(self._hass, camera_name, ha_token=ha_token)
                 _LOGGER.info("  result (_get_camera_image): %s", result)
                 return web.json_response({"result": result})
 
             if tool_name == "_get_automation_yaml":
                 automation_id = tool_args.get("automation_id", "")
-                result = await _get_automation_yaml(self._hass, automation_id)
+                result = await _get_automation_yaml(self._hass, automation_id, ha_token=ha_token)
                 _LOGGER.info(
                     "  result (_get_automation_yaml): %s",
                     result if "error" in result else f"yaml length: {len(result.get('yaml', ''))}"
@@ -1133,40 +1134,40 @@ class HGAToolCallbackView(HomeAssistantView):
             if tool_name == "_save_automation_yaml":
                 automation_id = tool_args.get("automation_id", "")
                 new_yaml = tool_args.get("new_yaml", "")
-                result = await _save_automation_yaml(self._hass, automation_id, new_yaml)
+                result = await _save_automation_yaml(self._hass, automation_id, new_yaml, ha_token=ha_token)
                 _LOGGER.info("  result (_save_automation_yaml): %s", result)
                 return web.json_response({"result": result})
 
             if tool_name == "add_automation":
-                result = await _add_automation(self._hass, tool_args)
+                result = await _add_automation(self._hass, tool_args, ha_token=ha_token)
                 _LOGGER.info("  result (add_automation): %s", result)
                 return web.json_response({"result": result})
 
             if tool_name == "get_entity_history":
-                result = await _get_entity_history(self._hass, tool_args)
+                result = await _get_entity_history(self._hass, tool_args, ha_token=ha_token)
                 _LOGGER.info("  result (get_entity_history): %s", result)
                 return web.json_response({"result": result})
 
             if tool_name == "get_automations":
                 result = await _get_automations(
-                    self._hass, tool_args, self._runtime_data.addon_client
+                    self._hass, tool_args, self._runtime_data.addon_client, ha_token=ha_token
                 )
                 _LOGGER.info("  result (get_automations): %s", result[:200] if result else result)
                 return web.json_response({"result": result})
 
             # Timer-based action tools
             if tool_name == "create_timed_action":
-                result = await _create_timed_action(self._hass, tool_args)
+                result = await _create_timed_action(self._hass, tool_args, ha_token=ha_token)
                 _LOGGER.info("  result (create_timed_action): %s", result)
                 return web.json_response({"result": result})
 
             if tool_name == "list_active_timers":
-                result = await _list_active_timers(self._hass)
+                result = await _list_active_timers(self._hass, ha_token=ha_token)
                 _LOGGER.info("  result (list_active_timers): %s", result)
                 return web.json_response({"result": result})
 
             if tool_name == "cancel_timed_action":
-                result = await _cancel_timed_action(self._hass, tool_args)
+                result = await _cancel_timed_action(self._hass, tool_args, ha_token=ha_token)
                 _LOGGER.info("  result (cancel_timed_action): %s", result)
                 return web.json_response({"result": result})
 
