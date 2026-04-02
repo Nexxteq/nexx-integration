@@ -1,0 +1,171 @@
+"""Conversation agent for Nexx Integration (Slim Integration).
+
+This agent proxies conversation requests to the HGA Add-on.
+
+DEPRECATED: This conversation entity is provided for backward compatibility
+with HA's conversation API. For Flutter apps, use /api/hga/chat instead
+which provides the same functionality with a simpler API.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from homeassistant.components import conversation
+from homeassistant.components.conversation import trace
+from homeassistant.const import CONF_LLM_HASS_API, MATCH_ALL
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, intent, llm
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
+
+if TYPE_CHECKING:
+    from .core.runtime import HGAConfigEntry
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    config_entry: HGAConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up conversation entity."""
+    agent = HGAConversationEntity(config_entry)
+    async_add_entities([agent])
+
+
+class HGAConversationEntity(
+    conversation.ConversationEntity,
+    conversation.AbstractConversationAgent,
+):
+    """Conversation entity that proxies to the HGA Add-on.
+
+    DEPRECATED: Use /api/hga/chat for Flutter apps instead.
+    This entity is kept for compatibility with HA's conversation API.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_supported_languages = MATCH_ALL
+
+    def __init__(self, entry: HGAConfigEntry) -> None:
+        """Initialize the conversation entity."""
+        self.entry = entry
+        self._attr_unique_id = entry.entry_id
+        self._attr_device_info = dr.DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="Nexx Integration",
+            model="Slim Integration",
+            entry_type=dr.DeviceEntryType.SERVICE,
+        )
+
+    @property
+    def supported_languages(self) -> list[str] | str:
+        """Return supported languages."""
+        return MATCH_ALL
+
+    async def async_added_to_hass(self) -> None:
+        """Register as conversation agent when added."""
+        await super().async_added_to_hass()
+        conversation.async_set_agent(self.hass, self.entry, self)
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unregister as conversation agent when removed."""
+        conversation.async_unset_agent(self.hass, self.entry)
+        await super().async_will_remove_from_hass()
+
+    async def async_process(
+        self, user_input: conversation.ConversationInput
+    ) -> conversation.ConversationResult:
+        """Process a conversation turn via the add-on.
+
+        The add-on uses a pull model: it fetches tools from /api/hga/tools
+        and derives the callback URL from its HA_URL config.
+        """
+        options = self.entry.options or self.entry.data
+        llm_api_id = options.get(CONF_LLM_HASS_API, "assist")
+
+        # Generate conversation_id if not provided
+        conversation_id = user_input.conversation_id or str(uuid4())
+
+        # Determine user
+        user_id = "default_user"
+        if user_input.context and user_input.context.user_id:
+            user_id = user_input.context.user_id
+
+        # Get runtime data
+        runtime_data = self.entry.runtime_data
+        addon_client = runtime_data.addon_client
+
+        # Register LLM API for tool callbacks
+        # The add-on will call /api/hga/tool_callback/{conversation_id}
+        llm_api = None
+        try:
+            llm_context = llm.LLMContext(
+                platform=DOMAIN,
+                context=user_input.context,
+                language=user_input.language,
+                assistant=conversation.DOMAIN,
+                device_id=user_input.device_id,
+            )
+            llm_api = await llm.async_get_api(self.hass, llm_api_id, llm_context)
+            runtime_data.register_llm_api(conversation_id, llm_api)
+            _LOGGER.debug("Registered LLM API for conversation %s", conversation_id)
+        except Exception as e:
+            _LOGGER.warning("Failed to register LLM API: %s", e)
+
+        try:
+            # Trace the request
+            trace.async_conversation_trace_append(
+                trace.ConversationTraceEventType.AGENT_DETAIL,
+                {"text": user_input.text},
+            )
+
+            # Extract context metadata if available
+            context_metadata: dict[str, Any] = {}
+            if hasattr(user_input, "extra_data") and isinstance(user_input.extra_data, dict):
+                context_metadata = user_input.extra_data.get("context_metadata", {})
+            if not context_metadata and hasattr(runtime_data, "get_context_metadata"):
+                context_metadata = runtime_data.get_context_metadata(conversation_id) or {}
+
+            # Call add-on (minimal payload - add-on fetches tools on-demand)
+            response_text = await addon_client.conversation(
+                text=user_input.text,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                context_metadata=context_metadata,
+            )
+
+            # Build response
+            intent_response = intent.IntentResponse(language=user_input.language)
+            intent_response.async_set_speech(response_text)
+
+            return conversation.ConversationResult(
+                response=intent_response,
+                conversation_id=conversation_id,
+            )
+
+        except Exception as e:
+            _LOGGER.exception("Conversation processing failed")
+
+            intent_response = intent.IntentResponse(language=user_input.language)
+            intent_response.async_set_error(
+                intent.IntentResponseErrorCode.UNKNOWN,
+                f"Error communicating with AI agent: {e}",
+            )
+
+            return conversation.ConversationResult(
+                response=intent_response,
+                conversation_id=conversation_id,
+            )
+
+        finally:
+            # Unregister the LLM API after conversation completes
+            if llm_api:
+                runtime_data.unregister_llm_api(conversation_id)
+                _LOGGER.debug("Unregistered LLM API for conversation %s", conversation_id)

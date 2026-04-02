@@ -1,0 +1,207 @@
+"""LiveKit voice session management for Nexx Integration.
+
+This module provides endpoints for creating LiveKit voice sessions.
+The token contains minimal metadata with cryptographic signature for security.
+The add-on fetches tools on-demand via /api/hga/tools and derives callback URLs.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from aiohttp import web
+from livekit import api
+
+from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
+from homeassistant.components.http import HomeAssistantView
+from homeassistant.helpers import llm
+
+from ..const import DOMAIN
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+    from .runtime import HGAData
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _compute_instance_signature(instance_id: str, conversation_id: str, secret: str) -> str:
+    """Compute HMAC-SHA256 signature for instance validation.
+
+    This signature proves the token was created by this HA instance.
+    Even if an attacker knows the instance_id, they cannot forge
+    a valid signature without the shared secret.
+
+    Args:
+        instance_id: The HA instance ID
+        conversation_id: The conversation/thread ID
+        secret: The shared secret
+
+    Returns:
+        Hex-encoded HMAC-SHA256 signature
+    """
+    message = f"{instance_id}:{conversation_id}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+class HGAVoiceSessionView(HomeAssistantView):
+    """Handle LiveKit voice session creation requests.
+
+    This endpoint creates a LiveKit token with:
+    - thread_id: Conversation identifier
+    - user_id: User identifier
+    - instance_id: HA instance identifier for security isolation
+    - instance_sig: HMAC signature proving this token was created by this HA
+
+    The add-on fetches tools on-demand via /api/hga/tools and derives
+    the callback URL from its configuration. This keeps sensitive data
+    (tools, entity lists) server-side and out of the client token.
+
+    Security: The instance_sig is a cryptographic signature that proves
+    the token was created by this HA instance. Even if an attacker knows
+    the instance_id, they cannot forge valid tokens without the secret.
+    """
+
+    url = "/api/hga/voice/session"
+    name = "api:hga:voice:session"
+    requires_auth = True  # Requires HA authentication
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        runtime_data: HGAData,
+        livekit_url: str,
+        livekit_api_key: str,
+        livekit_api_secret: str,
+        instance_id: str,
+        instance_secret: str,
+    ) -> None:
+        """Initialize the view."""
+        self._hass = hass
+        self._runtime_data = runtime_data
+        self._livekit_url = livekit_url
+        self._livekit_api_key = livekit_api_key
+        self._livekit_api_secret = livekit_api_secret
+        self._instance_id = instance_id
+        self._instance_secret = instance_secret
+
+    async def post(self, request: web.Request) -> web.Response:
+        """Create a new voice session and return LiveKit connection details.
+
+        Request body (optional):
+        {
+            "conversation_id": "existing-thread-id",  // Optional, generated if not provided
+            "device_id": "device-abc",                // Optional, for device context
+            "language": "en"                          // Optional, defaults to HA default
+        }
+
+        Response:
+        {
+            "livekit_url": "wss://...",
+            "token": "eyJ...",
+            "room_name": "hga-session-abc",
+            "conversation_id": "thread-xyz"
+        }
+        """
+        try:
+            # Parse request
+            try:
+                data = await request.json()
+            except Exception:
+                data = {}
+
+            conversation_id = data.get("conversation_id") or str(uuid4())
+            device_id = data.get("device_id")
+            language = data.get("language") or self._hass.config.language
+
+            # Get user from request
+            user = request.get("hass_user")
+            user_id = user.id if user else "default_user"
+
+            # Extract HA token from Authorization header for downstream API calls (e.g., Nexx API)
+            ha_token = ""
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                ha_token = auth_header[7:]  # Remove "Bearer " prefix
+
+            # Register LLM API for tool callbacks
+            # The add-on will call /api/hga/tool_callback/{conversation_id}
+            # and we need the llm_api to execute HA-native tools
+            try:
+                llm_context = llm.LLMContext(
+                    platform=DOMAIN,
+                    context=request.get("hass_context"),
+                    language=language,
+                    assistant=CONVERSATION_DOMAIN,
+                    device_id=device_id,
+                )
+                llm_api = await llm.async_get_api(self._hass, "assist", llm_context)
+                self._runtime_data.register_llm_api(conversation_id, llm_api)
+                _LOGGER.debug("Registered LLM API for voice session %s", conversation_id)
+            except Exception as e:
+                _LOGGER.warning("Failed to register LLM API: %s", e)
+
+            # Create room name
+            room_name = f"hga-{conversation_id[:8]}"
+
+            # Compute cryptographic signature for security validation
+            # This proves the token was created by this HA instance
+            instance_sig = _compute_instance_signature(
+                self._instance_id,
+                conversation_id,
+                self._instance_secret,
+            )
+
+            # Build metadata for token (security: no tools/entities exposed)
+            # The add-on derives callback URL from its HA_URL config
+            # instance_id + instance_sig ensure the worker validates this request
+            token_metadata = {
+                "thread_id": conversation_id,
+                "user_id": user_id,
+                "ha_token": ha_token,
+                "instance_id": self._instance_id,
+                "instance_sig": instance_sig,  # Cryptographic proof of origin
+            }
+
+            # Generate LiveKit token
+            token = (
+                api.AccessToken(self._livekit_api_key, self._livekit_api_secret)
+                .with_identity(f"user-{user_id[:8]}")
+                .with_name(f"User {user_id[:8]}")
+                .with_metadata(json.dumps(token_metadata))
+                .with_grants(
+                    api.VideoGrants(
+                        room_join=True,
+                        room=room_name,
+                        can_publish=True,
+                        can_subscribe=True,
+                    )
+                )
+                .to_jwt()
+            )
+
+            _LOGGER.info(
+                "Created voice session: conversation_id=%s, room=%s, instance_id=%s, signed=yes",
+                conversation_id,
+                room_name,
+                self._instance_id[:8],
+            )
+
+            return web.json_response(
+                {
+                    "livekit_url": self._livekit_url,
+                    "token": token,
+                    "room_name": room_name,
+                    "conversation_id": conversation_id,
+                }
+            )
+
+        except Exception as e:
+            _LOGGER.exception("Failed to create voice session")
+            return web.json_response({"error": str(e)}, status=500)

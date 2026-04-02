@@ -1,0 +1,192 @@
+"""Config flow for Nexx Integration (Slim Integration)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import aiohttp
+import voluptuous as vol
+from homeassistant import config_entries
+from homeassistant.const import CONF_LLM_HASS_API
+from homeassistant.core import callback
+from homeassistant.helpers import llm
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
+from .const import (
+    CONF_ADDON_URL,
+    CONF_LIVEKIT_API_KEY,
+    CONF_LIVEKIT_API_SECRET,
+    CONF_LIVEKIT_URL,
+    DEFAULT_ADDON_URL,
+    DOMAIN,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def _validate_addon_url(url: str) -> bool:
+    """Validate that the add-on is reachable."""
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"{url.rstrip('/')}/api/health",
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    return data.get("status") == "ok"
+    except Exception as e:
+        _LOGGER.warning("Failed to validate add-on URL: %s", e)
+    return False
+
+
+class HomeGenerativeAgentSlimConfigFlow(
+    config_entries.ConfigFlow, domain=DOMAIN
+):
+    """Config flow for Nexx Integration."""
+
+    VERSION = 1
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Handle initial configuration step."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            # Validate add-on URL
+            addon_url = user_input.get(CONF_ADDON_URL, DEFAULT_ADDON_URL)
+            if not await _validate_addon_url(addon_url):
+                errors[CONF_ADDON_URL] = "addon_not_reachable"
+            else:
+                # Create entry
+                return self.async_create_entry(
+                    title="Nexx Integration",
+                    data=user_input,
+                )
+
+        # Build schema
+        data_schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_ADDON_URL, default=DEFAULT_ADDON_URL
+                ): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.URL)
+                ),
+                vol.Optional(
+                    CONF_LLM_HASS_API, default="assist"
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            {"label": api.name, "value": api.id}
+                            for api in llm.async_get_apis(self.hass)
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                # LiveKit settings (optional - for voice mode)
+                vol.Optional(CONF_LIVEKIT_URL): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.URL)
+                ),
+                vol.Optional(CONF_LIVEKIT_API_KEY): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT)
+                ),
+                vol.Optional(CONF_LIVEKIT_API_SECRET): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                ),
+            }
+        )
+
+        return self.async_show_form(
+            step_id="user",
+            data_schema=data_schema,
+            errors=errors,
+        )
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> config_entries.OptionsFlow:
+        """Get options flow handler."""
+        return HomeGenerativeAgentOptionsFlow(config_entry)
+
+
+class HomeGenerativeAgentOptionsFlow(config_entries.OptionsFlow):
+    """Options flow for Nexx Integration."""
+
+    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
+        """Initialize options flow."""
+        self.config_entry = config_entry
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Handle options step."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            # Validate add-on URL
+            addon_url = user_input.get(
+                CONF_ADDON_URL,
+                self.config_entry.data.get(CONF_ADDON_URL, DEFAULT_ADDON_URL),
+            )
+            if not await _validate_addon_url(addon_url):
+                errors[CONF_ADDON_URL] = "addon_not_reachable"
+            else:
+                return self.async_create_entry(title="", data=user_input)
+
+        # Helper to get current value from options or data
+        def get_current(key: str, default: Any = None) -> Any:
+            return self.config_entry.options.get(
+                key, self.config_entry.data.get(key, default)
+            )
+
+        # Build schema with current values
+        data_schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_ADDON_URL,
+                    default=get_current(CONF_ADDON_URL, DEFAULT_ADDON_URL),
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+                vol.Optional(
+                    CONF_LLM_HASS_API,
+                    default=get_current(CONF_LLM_HASS_API, "assist"),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            {"label": api.name, "value": api.id}
+                            for api in llm.async_get_apis(self.hass)
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                # LiveKit settings (optional - for voice mode)
+                vol.Optional(
+                    CONF_LIVEKIT_URL,
+                    description={"suggested_value": get_current(CONF_LIVEKIT_URL)},
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+                vol.Optional(
+                    CONF_LIVEKIT_API_KEY,
+                    description={"suggested_value": get_current(CONF_LIVEKIT_API_KEY)},
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
+                vol.Optional(
+                    CONF_LIVEKIT_API_SECRET,
+                    description={"suggested_value": get_current(CONF_LIVEKIT_API_SECRET)},
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            }
+        )
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=data_schema,
+            errors=errors,
+        )

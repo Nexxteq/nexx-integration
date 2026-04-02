@@ -1,0 +1,52 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to HGA Add-on",
+        "description": "Enter the URL of your Nexx Integration Add-on and select which Home Assistant capabilities to expose. LiveKit settings are optional and enable voice mode.",
+        "data": {
+          "addon_url": "Add-on URL",
+          "llm_hass_api": "Control Home Assistant",
+          "livekit_url": "LiveKit Server URL",
+          "livekit_api_key": "LiveKit API Key",
+          "livekit_api_secret": "LiveKit API Secret"
+        },
+        "data_description": {
+          "addon_url": "The URL where the HGA Add-on is running (e.g., http://localhost:5001)",
+          "llm_hass_api": "Select which Home Assistant API to use for device control",
+          "livekit_url": "WebSocket URL for your LiveKit server (e.g., wss://your-server.livekit.cloud)",
+          "livekit_api_key": "API key from your LiveKit project settings",
+          "livekit_api_secret": "API secret from your LiveKit project settings"
+        }
+      }
+    },
+    "error": {
+      "addon_not_reachable": "Cannot connect to the HGA Add-on. Please verify the URL and ensure the add-on is running."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Nexx Integration Options",
+        "description": "Configure the connection to your HGA Add-on. LiveKit settings enable voice mode.",
+        "data": {
+          "addon_url": "Add-on URL",
+          "llm_hass_api": "Control Home Assistant",
+          "livekit_url": "LiveKit Server URL",
+          "livekit_api_key": "LiveKit API Key",
+          "livekit_api_secret": "LiveKit API Secret"
+        },
+        "data_description": {
+          "addon_url": "The URL where the HGA Add-on is running",
+          "llm_hass_api": "Select which Home Assistant API to use for device control",
+          "livekit_url": "WebSocket URL for your LiveKit server (e.g., wss://your-server.livekit.cloud)",
+          "livekit_api_key": "API key from your LiveKit project settings",
+          "livekit_api_secret": "API secret from your LiveKit project settings"
+        }
+      }
+    },
+    "error": {
+      "addon_not_reachable": "Cannot connect to the HGA Add-on. Please verify the URL and ensure the add-on is running."
+    }
+  }
+}
