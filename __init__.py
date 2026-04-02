@@ -1364,6 +1364,7 @@ class HGAChatView(HomeAssistantView):
 
             # Register LLM API for tool callbacks
             # The add-on will call /api/hga/tool_callback/{conversation_id}
+            llm_api = None
             try:
                 llm_context = llm.LLMContext(
                     platform=DOMAIN,
@@ -1379,13 +1380,26 @@ class HGAChatView(HomeAssistantView):
                 _LOGGER.warning("Failed to register LLM API: %s", e)
 
             try:
-                # Forward to add-on (minimal payload - add-on fetches tools)
+                # Get tools from LLM API to push with the request
+                if llm_api and llm_api.tools:
+                    pushed_tools = [
+                        _format_tool_for_openai(tool, llm_api.custom_serializer)
+                        for tool in llm_api.tools
+                    ]
+                    pushed_api_prompt = llm_api.api_prompt
+                else:
+                    pushed_tools = None
+                    pushed_api_prompt = ""
+
+                # Forward to add-on with pushed tools
                 response_text = await self._runtime_data.addon_client.conversation(
                     text=text,
                     conversation_id=conversation_id,
                     user_id=user_id,
                     context_metadata=context_metadata,
                     ha_token=ha_token,
+                    ha_tools=pushed_tools,
+                    ha_api_prompt=pushed_api_prompt,
                 )
 
                 _LOGGER.info(

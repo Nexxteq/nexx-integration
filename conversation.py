@@ -133,12 +133,27 @@ class HGAConversationEntity(
             if not context_metadata and hasattr(runtime_data, "get_context_metadata"):
                 context_metadata = runtime_data.get_context_metadata(conversation_id) or {}
 
-            # Call add-on (minimal payload - add-on fetches tools on-demand)
+            # Get tools from LLM API to push with the request
+            if llm_api and llm_api.tools:
+                from . import _format_tool_for_openai
+
+                pushed_tools = [
+                    _format_tool_for_openai(tool, llm_api.custom_serializer)
+                    for tool in llm_api.tools
+                ]
+                pushed_api_prompt = llm_api.api_prompt
+            else:
+                pushed_tools = None
+                pushed_api_prompt = ""
+
+            # Call add-on with pushed tools
             response_text = await addon_client.conversation(
                 text=user_input.text,
                 conversation_id=conversation_id,
                 user_id=user_id,
                 context_metadata=context_metadata,
+                ha_tools=pushed_tools,
+                ha_api_prompt=pushed_api_prompt,
             )
 
             # Build response
