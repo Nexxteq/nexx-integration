@@ -45,6 +45,16 @@ from .const import (
     DOMAIN,
 )
 from .core.addon_client import AddonClient
+from .core.ha_primitives import (
+    call_service,
+    get_states,
+    read_automations_file,
+    write_and_reload_automations,
+    delete_automation_entry,
+    set_sensor_state,
+    query_history,
+    get_camera_image,
+)
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
 
@@ -1115,6 +1125,35 @@ class HGAToolCallbackView(HomeAssistantView):
                 tool_name,
                 tool_args,
             )
+
+            # New primitive dispatch — runs BEFORE the legacy if/elif chain.
+            # Primitive names all start with "_" and use underscored identifiers.
+            # "_get_camera_image_v2" avoids collision with the legacy "_get_camera_image"
+            # handler below; the addon will switch to _v2 in Phase 3, then we rename.
+            PRIMITIVES = {
+                "_call_service": call_service,
+                "_get_states": get_states,
+                "_read_automations_file": read_automations_file,
+                "_write_and_reload_automations": write_and_reload_automations,
+                "_delete_automation_entry": delete_automation_entry,
+                "_set_sensor_state": set_sensor_state,
+                "_query_history": query_history,
+                "_get_camera_image_v2": get_camera_image,  # v2 to avoid conflict with existing _get_camera_image
+            }
+
+            handler = PRIMITIVES.get(tool_name)
+            if handler:
+                try:
+                    result = await handler(self._hass, tool_args, ha_token)
+                    return web.json_response(result)
+                except Exception as err:
+                    _LOGGER.error("Primitive %s failed: %s", tool_name, err)
+                    return web.json_response(
+                        {"success": False, "error": f"Primitive failed: {err}"},
+                        status=500,
+                    )
+
+            # --- Existing dispatch chain below (kept for backward compatibility) ---
 
             # Handle special internal tools that don't go through LLM API
             if tool_name == "_get_camera_image":
