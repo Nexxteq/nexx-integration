@@ -147,11 +147,18 @@ class HGAConversationEntity(
                 pushed_api_prompt = ""
 
             # Call add-on with pushed tools
+            # Note: ha_token is empty because HA's conversation framework
+            # (ConversationInput) does not carry a user bearer token -- it
+            # arrives via internal HA processing, not an HTTP request.
+            # The add-on handles missing tokens gracefully (scene tools
+            # won't work, but HA-native tool callbacks still function via
+            # the registered llm_api).
             response_text = await addon_client.conversation(
                 text=user_input.text,
                 conversation_id=conversation_id,
                 user_id=user_id,
                 context_metadata=context_metadata,
+                ha_token="",
                 ha_tools=pushed_tools,
                 ha_api_prompt=pushed_api_prompt,
             )

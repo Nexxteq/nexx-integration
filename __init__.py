@@ -389,7 +389,7 @@ class HGAToolCallbackView(HomeAssistantView):
                     {"reason": reason, "scene_id": scene_id, "name": name},
                 )
                 _LOGGER.info("Updated sensor.nexx_scenes_updated (scene %s: %s)", reason, scene_id)
-                return web.json_response({"result": {"success": True}})
+                return web.json_response({"success": True, "data": {"reason": reason, "scene_id": scene_id, "name": name}})
 
             # Note: update_automation is now handled as a hybrid tool in the add-on
             # (see nexx_conversation/core/graph.py _call_tools function)
@@ -433,7 +433,7 @@ class HGAToolCallbackView(HomeAssistantView):
                     tool_name,
                     result,
                 )
-                return web.json_response({"result": result})
+                return web.json_response({"success": True, "data": result})
             except Exception as e:
                 _LOGGER.exception(
                     "=== TOOL EXECUTION FAILED ===\n"
@@ -443,7 +443,7 @@ class HGAToolCallbackView(HomeAssistantView):
                     e,
                 )
                 return web.json_response(
-                    {"error": f"Tool execution failed: {e}"},
+                    {"success": False, "error": f"Tool execution failed: {e}"},
                     status=500,
                 )
 
