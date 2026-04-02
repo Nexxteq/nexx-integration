@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import yaml
 from aiohttp import web
@@ -1299,7 +1300,7 @@ class HGAChatView(HomeAssistantView):
                     status=400,
                 )
 
-            conversation_id = data.get("conversation_id") or str(ulid.ulid_now())
+            conversation_id = data.get("conversation_id") or str(uuid4())
             context_metadata = data.get("context_metadata", {})
             device_id = data.get("device_id")
             language = data.get("language") or self._hass.config.language
