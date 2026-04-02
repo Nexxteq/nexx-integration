@@ -160,16 +160,22 @@ async def write_and_reload_automations(
 
     Args (in tool_args):
         automations: List of automation config dicts
+        validate_ids: Optional list of automation IDs to validate. If provided,
+            only automations with matching IDs are validated. If not provided,
+            all automations are validated (backward compatible).
     """
     import aiofiles
 
     automations: list[dict[str, Any]] = tool_args.get("automations", [])
+    validate_ids: list[str] | None = tool_args.get("validate_ids", None)
 
     if not isinstance(automations, list):
         return _error("automations must be a list")
 
-    # Validate each automation
+    # Validate automations — all of them, or only those whose ID is in validate_ids
     for auto in automations:
+        if validate_ids is not None and auto.get("id") not in validate_ids:
+            continue  # Skip validation for automations not in the validate list
         try:
             await _async_validate_config_item(
                 hass=hass,

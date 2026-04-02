@@ -8,20 +8,16 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-import yaml
 from aiohttp import web
 
-from homeassistant.components.automation.const import DOMAIN as AUTOMATION_DOMAIN
 from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.http import HomeAssistantView
 from voluptuous_openapi import convert
-from homeassistant.config import AUTOMATION_CONFIG_PATH
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import SERVICE_RELOAD, Platform
+from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import llm
 
@@ -59,44 +55,19 @@ PLATFORMS: list[Platform] = [Platform.CONVERSATION]
 
 async def _read_automations_file(hass: HomeAssistant) -> list[dict[str, Any]]:
     """Read and parse the automations.yaml file."""
-    import aiofiles
-
-    automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
-    try:
-        async with aiofiles.open(automations_path, encoding="utf-8") as f:
-            content = await f.read()
-            automations = yaml.safe_load(content)
-            return automations if isinstance(automations, list) else []
-    except FileNotFoundError:
-        return []
-
-
-async def _write_automations_file(
-    hass: HomeAssistant, automations: list[dict[str, Any]]
-) -> None:
-    """Write the automations list back to automations.yaml."""
-    import aiofiles
-
-    automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
-    async with aiofiles.open(automations_path, "w", encoding="utf-8") as f:
-        content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
-        await f.write(content)
+    result = await read_automations_file(hass, {})
+    if result["success"]:
+        return result["data"]["automations"]
+    return []
 
 
 async def _delete_automation_by_id(hass: HomeAssistant, automation_id: str) -> bool:
     """Delete an automation from automations.yaml by ID."""
-    automations = await _read_automations_file(hass)
-    original_count = len(automations)
-
-    # Filter out the automation to delete
-    automations = [a for a in automations if a.get("id") != automation_id]
-
-    if len(automations) == original_count:
+    result = await delete_automation_entry(hass, {"automation_id": automation_id})
+    if not result["success"]:
         _LOGGER.warning("Automation %s not found for deletion", automation_id)
         return False
 
-    await _write_automations_file(hass, automations)
-    await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
     _LOGGER.info("Deleted automation %s from automations.yaml", automation_id)
 
     # Notify Flutter app that automations changed (via state_changed event)
