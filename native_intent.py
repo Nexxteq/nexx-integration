@@ -17,6 +17,39 @@ from homeassistant.helpers.intent import IntentResponseType
 
 _LOGGER = logging.getLogger(__name__)
 
+# Only accept these device-control intents from HA's built-in agent.
+# Query intents (GetCurrentTime, GetState, GetWeather, etc.) are rejected
+# because HA's fuzzy matcher produces false positives on conversational text.
+_ALLOWED_INTENTS = {
+    # On/off
+    "HassTurnOn",
+    "HassTurnOff",
+    # Lights
+    "HassLightSet",
+    # Climate
+    "HassClimateSetTemperature",
+    # Covers/blinds
+    "HassSetPosition",
+    # Media
+    "HassMediaPause",
+    "HassMediaUnpause",
+    "HassMediaNext",
+    "HassMediaPrevious",
+    "HassSetVolume",
+    "HassSetVolumeRelative",
+    "HassMediaPlayerMute",
+    "HassMediaPlayerUnmute",
+    "HassMediaSearchAndPlay",
+    # Fans
+    "HassFanSetSpeed",
+    # Locks
+    "HassLock",
+    "HassUnlock",
+    # Vacuum
+    "HassVacuumStart",
+    "HassVacuumReturnToBase",
+}
+
 
 async def try_native_intent(
     hass: HomeAssistant,
@@ -56,12 +89,27 @@ async def try_native_intent(
         response = result.response
 
         if response.response_type == IntentResponseType.ACTION_DONE:
+            # Check the matched intent type — only accept device-control intents
+            intent_type = None
+            if hasattr(response, "intent") and response.intent is not None:
+                intent_type = getattr(response.intent, "intent_type", None)
+
+            if intent_type and intent_type not in _ALLOWED_INTENTS:
+                _LOGGER.info(
+                    "Native intent rejected (not device-control): '%s' -> intent=%s (%.0fms)",
+                    text[:80],
+                    intent_type,
+                    elapsed_ms,
+                )
+                return None
+
             speech = response.speech.get("plain", {}).get("speech", "")
             if speech:
                 _LOGGER.info(
-                    "Native intent handled: '%s' -> '%s' (%.0fms)",
+                    "Native intent handled: '%s' -> '%s' (intent=%s, %.0fms)",
                     text[:80],
                     speech[:80],
+                    intent_type or "unknown",
                     elapsed_ms,
                 )
                 return speech
