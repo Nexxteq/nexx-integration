@@ -11,6 +11,7 @@ import logging
 import time
 
 from homeassistant.components import conversation
+from homeassistant.components.conversation import HOME_ASSISTANT_AGENT
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers.intent import IntentResponseType
 
@@ -47,7 +48,7 @@ async def try_native_intent(
             conversation_id=None,
             context=context,
             language=language,
-            agent_id="homeassistant",
+            agent_id=HOME_ASSISTANT_AGENT,
             device_id=device_id,
         )
 
