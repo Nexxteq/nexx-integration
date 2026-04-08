@@ -53,6 +53,7 @@ class AddonClient:
         ha_token: str = "",
         ha_tools: list[dict[str, Any]] | None = None,
         ha_api_prompt: str = "",
+        prior_native_exchanges: list[dict[str, str]] | None = None,
     ) -> str:
         """
         Send a conversation request to the add-on.
@@ -69,6 +70,7 @@ class AddonClient:
             ha_token: User's HA authentication token for downstream API calls.
             ha_tools: Formatted HA tool schemas to push to add-on.
             ha_api_prompt: HA api_prompt (entity context) to push to add-on.
+            prior_native_exchanges: Optional list of buffered native intent exchanges to inject into message history.
 
         Returns:
             The AI response text.
@@ -85,6 +87,8 @@ class AddonClient:
         if ha_tools is not None:
             payload["tools"] = ha_tools
             payload["api_prompt"] = ha_api_prompt
+        if prior_native_exchanges:
+            payload["prior_native_exchanges"] = prior_native_exchanges
 
         try:
             async with session.post(
