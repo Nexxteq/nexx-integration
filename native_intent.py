@@ -65,7 +65,7 @@ async def try_native_intent(
                 )
                 return speech
 
-        _LOGGER.debug(
+        _LOGGER.info(
             "Native intent miss: '%s' (type=%s, %.0fms)",
             text[:80],
             response.response_type,
