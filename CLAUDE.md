@@ -15,12 +15,12 @@ All components run on/connect to a Home Assistant OS instance. The mobile app co
 
 HA custom integration (domain: `nexx_integration`). Bridges Home Assistant's native APIs with the HGA add-on. Responsibilities:
 
-- **Tool routing**: Receives tool callback requests from the add-on, dispatches to internal handlers or HA's LLM API
-- **Automation management**: CRUD operations on `automations.yaml` — create, search (LLM-powered), modify (via add-on LLM), delete, validate, reload
+- **HA primitive operations**: Exposes low-level HA operations (service calls, state reads/writes, file I/O, recorder queries, camera images) as primitives callable by the add-on
+- **Tool routing**: Receives tool callback requests from the add-on, dispatches to primitives or HA's LLM API for native tools
 - **Voice session JWT**: Generates LiveKit access tokens with HMAC-SHA256 instance signatures for security isolation
-- **Timer-based actions**: Pool of 5 pre-created timers (`timer.hga_1` to `timer.hga_5`) for "turn on X for Y minutes" scenarios
 - **Notification sensors**: Publishes `sensor.nexx_automations_updated` and `sensor.nexx_scenes_updated` for Flutter app state sync
-- **All LLM logic stays in the add-on** — this integration is intentionally thin
+- **Timer cleanup**: Listens for `hga_automation_cleanup` events to clean up orphaned timer automations (requires HA event bus)
+- **Intentionally thin**: All business logic (timer management, automation orchestration, entity history formatting) lives in the add-on. This integration only provides raw HA access
 
 ---
 
@@ -30,7 +30,7 @@ Flat structure under `custom_components/nexx_integration/` (deployed) or repo ro
 
 ```
 nexxteq-integration/
-├── __init__.py              # Main module (~1586 LOC). Setup, HTTP views, tool handlers
+├── __init__.py              # Main module. Setup, HTTP views, primitive dispatcher, cleanup
 ├── config_flow.py           # Config + Options flow. Validates add-on URL, LiveKit settings
 ├── conversation.py          # DEPRECATED conversation entity. Use /api/hga/chat instead
 ├── const.py                 # Constants: DOMAIN, config keys, defaults, signals
@@ -39,7 +39,8 @@ nexxteq-integration/
 │   └── en.json              # UI strings for config/options flow
 └── core/
     ├── __init__.py           # Exports AddonClient, HGAData
-    ├── addon_client.py       # HTTP client for add-on API (conversation, image analysis, memory, automation search/modify)
+    ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, analyze_image, upsert_memory)
+    ├── ha_primitives.py      # 8 HA primitive operations (call_service, get_states, read/write automations, etc.)
     ├── runtime.py            # HGAData dataclass. Per-conversation LLM API registry
     └── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
 ```
@@ -54,9 +55,9 @@ Flutter app
   → POST /api/hga/chat (HA auth required)
     → Integration registers LLM API for conversation_id
     → Integration forwards to add-on POST /api/conversation
-      → Add-on fetches tools from GET /api/hga/tools
+      → Add-on uses pushed tools from request (or fetches from GET /api/hga/tools)
       → Add-on calls tools via POST /api/hga/tool_callback/{conversation_id}
-        → Integration routes: internal tool OR HA LLM API async_call_tool
+        → Integration routes: HA primitive OR HA LLM API async_call_tool
       → Add-on returns AI response text
     → Integration unregisters LLM API
   ← JSON { response, conversation_id }
@@ -78,23 +79,27 @@ Flutter app
 ### Tool Callback Routing
 ```
 Add-on POST /api/hga/tool_callback/{conversation_id}
-  → { tool_name, tool_args }
+  → { tool_name, tool_args, ha_token }
 
-Internal tools (handled directly):
+HA Primitives (thin operations, no business logic):
+  - _call_service            → hass.services.async_call (any HA service)
+  - _get_states              → hass.states.get / async_all
+  - _read_automations_file   → reads automations.yaml, returns raw list
+  - _write_and_reload_automations → validates, writes file, reloads
+  - _delete_automation_entry → removes automation by ID, reloads
+  - _set_sensor_state        → hass.states.async_set (notification sensors)
+  - _query_history           → recorder significant states query (raw data)
   - _get_camera_image        → camera.async_get_image → base64
-  - _get_automation_yaml     → reads automations.yaml by ID
-  - _save_automation_yaml    → validates, replaces in file, reloads
-  - add_automation           → validates, appends to file, reloads
-  - get_entity_history       → recorder significant states query
-  - get_automations          → reads file + add-on LLM semantic search
-  - create_timed_action      → finds idle timer, creates stop automation, starts timer
-  - list_active_timers       → reports pool status
-  - cancel_timed_action      → cancels timer, optionally cleans up automations
-  - _notify_scene_change     → updates sensor.nexx_scenes_updated
+  - _notify_scene_change     → updates sensor.nexx_scenes_updated (legacy)
 
 HA-native tools (delegated to LLM API):
   - Any other tool_name → llm_api.async_call_tool(ToolInput)
   - On-demand LLM API creation if none registered (e.g., agents-playground)
+
+Business logic tools (orchestrated in add-on, call primitives above):
+  - create_timed_action, list_active_timers, cancel_timed_action
+  - add_automation, get_automations, update_automation
+  - get_entity_history
 ```
 
 ---
@@ -103,9 +108,9 @@ HA-native tools (delegated to LLM API):
 
 ### Add-on (nexxteq-addon)
 - `AddonClient` calls add-on HTTP API at configured URL (default `http://localhost:5001`)
-- Endpoints called: `/api/conversation`, `/api/health`, `/api/analyze_image`, `/api/upsert_memory`, `/api/llm/search_automations`, `/api/llm/modify_automation`
-- Add-on pulls tools from integration via `GET /api/hga/tools` (includes instance credentials when authenticated)
-- Add-on pushes tool calls back via `POST /api/hga/tool_callback/{conversation_id}`
+- Endpoints called: `/api/conversation`, `/api/health`, `/api/analyze_image`, `/api/upsert_memory`
+- Integration pushes tools with text conversation requests; add-on also pulls from `GET /api/hga/tools` (voice sessions, cache refresh)
+- Add-on calls HA primitives via `POST /api/hga/tool_callback/{conversation_id}`
 
 ### Mobile App (nexxteq-mobile)
 - App calls `POST /api/hga/chat` for text conversations (HA Bearer token auth)
@@ -121,7 +126,7 @@ HA-native tools (delegated to LLM API):
 - Conversation platform: deprecated `HGAConversationEntity` for backward compatibility
 
 ### Nexx API (nexxteq-api)
-- Scene changes from add-on trigger `_notify_scene_change` tool callback, which updates `sensor.nexx_scenes_updated`
+- Scene changes from add-on trigger `_set_sensor_state` primitive to update `sensor.nexx_scenes_updated`
 
 ---
 
@@ -139,17 +144,15 @@ HA-native tools (delegated to LLM API):
 - Add-on worker validates signature to ensure token originated from this HA instance
 - Prevents cross-instance token reuse even if instance_id is known
 
-### Pull-Based Tool Architecture
-- Integration serves tool schemas at `GET /api/hga/tools`
-- Add-on fetches tools on-demand (no tools embedded in conversation payload)
+### Push + Pull Tool Architecture
+- Integration pushes tool schemas with text conversation requests (eliminates cache-miss latency)
+- Integration also serves tools at `GET /api/hga/tools` for voice sessions (worker prewarm/cache) and backward compatibility
 - Keeps sensitive data (entity lists, tool schemas) server-side
-- Deprecated push model params (ha_tools, ha_callback_url, system_prompt) kept for backward compatibility
 
-### Timer Pool System
-- 5 pre-created timer helpers: `timer.hga_1` through `timer.hga_5`
-- Two modes: `for_duration` (act now, revert later) and `after_delay` (act after wait)
-- Self-cleaning: timer-finished automations fire `hga_automation_cleanup` event to delete themselves
+### Timer Cleanup (integration-side)
+- Timer-finished automations fire `hga_automation_cleanup` event → integration deletes the automation
 - Orphan cleanup via `/api/hga/timer_cleanup` endpoint
+- Timer pool management and automation generation now in add-on (`core/ha_tools.py`)
 
 ### Notification Sensors
 - `sensor.nexx_automations_updated` — set on create/update/delete of automations
@@ -177,11 +180,12 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 
 | File | Description |
 |---|---|
-| `__init__.py` | Main module (~1586 LOC). All HTTP views, tool handlers, automation YAML management, timer pool, setup/unload. |
+| `__init__.py` | Main module. HTTP views, primitive dispatcher, timer cleanup event handler, setup/unload. |
 | `config_flow.py` | Config flow with add-on URL validation (`/api/health` check). Options flow for reconfiguration. LiveKit settings optional. |
 | `conversation.py` | DEPRECATED. Conversation entity implementing `AbstractConversationAgent`. Same flow as `/api/hga/chat` but via HA conversation API. |
 | `const.py` | Domain (`nexx_integration`), config keys, defaults (`http://localhost:5001`), signal names, instance isolation keys. |
-| `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `analyze_image`, `upsert_memory`, `search_automations`, `modify_automation`. 120s timeout. |
+| `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `analyze_image`, `upsert_memory`. 120s timeout. |
+| `core/ha_primitives.py` | 8 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, ha_token, instance_id, instance_sig. |
 | `manifest.json` | Integration metadata. Version 1.0.0. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
@@ -212,4 +216,10 @@ Stored in HA config entry (data + options):
 - `conversation.py` is kept for backward compatibility but should not be used for new features; use `/api/hga/chat` instead
 - Tool callback endpoint (`/api/hga/tool_callback`) does not require HA auth — the add-on authenticates internally
 - Automation validation uses HA internal API `_async_validate_config_item` (prefixed underscore = private API, may break on HA updates)
-- The `update_automation` tool is a hybrid — handled in the add-on, which calls back for `_get_automation_yaml` and `_save_automation_yaml`
+- All business logic tools (timers, automations, history) are orchestrated in the add-on; the integration only provides raw HA primitives
+- Standard callback response format: `{"success": true, "data": {...}}` or `{"success": false, "error": "..."}`
+
+## Project Board
+
+Obsidian Kanban board for tracking tasks across all Nexxteq repos:
+`/Users/ruimolefas/Library/Mobile Documents/iCloud~md~obsidian/Documents/The Vault/Running Projects/Nexxteq/Kanban.md`
