@@ -49,35 +49,31 @@ class AddonClient:
         text: str,
         conversation_id: str,
         user_id: str,
-        ha_tools: list[dict[str, Any]] | None = None,
-        ha_callback_url: str = "",
-        system_prompt: str = "",
         context_metadata: dict[str, Any] | None = None,
         ha_token: str = "",
+        ha_tools: list[dict[str, Any]] | None = None,
+        ha_api_prompt: str = "",
     ) -> str:
         """
         Send a conversation request to the add-on.
 
-        The add-on now uses a pull model: it fetches tools from /api/hga/tools
-        and derives the callback URL from its HA_URL config. The ha_tools,
-        ha_callback_url, and system_prompt parameters are deprecated but
-        still accepted for backward compatibility.
+        Tools and api_prompt are pushed in the request payload to eliminate
+        the round-trip latency of the add-on pulling them. If not provided,
+        the add-on falls back to fetching from /api/hga/tools.
 
         Args:
             text: User message text.
             conversation_id: Unique conversation ID.
             user_id: User identifier.
-            ha_tools: DEPRECATED - Add-on fetches tools on-demand.
-            ha_callback_url: DEPRECATED - Add-on derives from config.
-            system_prompt: DEPRECATED - Add-on builds from fetched api_prompt.
             context_metadata: Optional context (e.g., automation_id being discussed).
             ha_token: User's HA authentication token for downstream API calls.
+            ha_tools: Formatted HA tool schemas to push to add-on.
+            ha_api_prompt: HA api_prompt (entity context) to push to add-on.
 
         Returns:
             The AI response text.
         """
         session = await self._get_session()
-        # Send minimal payload - add-on fetches tools on-demand
         payload = {
             "text": text,
             "conversation_id": conversation_id,
@@ -86,6 +82,9 @@ class AddonClient:
         }
         if ha_token:
             payload["ha_token"] = ha_token
+        if ha_tools is not None:
+            payload["tools"] = ha_tools
+            payload["api_prompt"] = ha_api_prompt
 
         try:
             async with session.post(
@@ -173,71 +172,3 @@ class AddonClient:
             _LOGGER.exception("Memory upsert request failed")
             raise RuntimeError(f"Add-on request failed: {e}") from e
 
-    async def search_automations(
-        self,
-        automations: list[dict[str, Any]],
-        query: str,
-    ) -> list[str]:
-        """
-        Search automations using LLM-powered semantic matching.
-
-        Args:
-            automations: List of automation dicts.
-            query: Natural language search query.
-
-        Returns:
-            List of matching automation IDs.
-        """
-        session = await self._get_session()
-        payload = {
-            "automations": automations,
-            "query": query,
-        }
-
-        try:
-            async with session.post(
-                f"{self._base_url}/api/llm/search_automations",
-                json=payload,
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
-                return data.get("matching_ids", [])
-        except aiohttp.ClientError as e:
-            _LOGGER.exception("Automation search request failed")
-            raise RuntimeError(f"Add-on request failed: {e}") from e
-
-    async def modify_automation(
-        self,
-        current_yaml: str,
-        modification_request: str,
-    ) -> str:
-        """
-        Modify automation YAML using LLM.
-
-        Args:
-            current_yaml: The current automation YAML string.
-            modification_request: Natural language description of changes.
-
-        Returns:
-            Modified YAML string.
-        """
-        session = await self._get_session()
-        payload = {
-            "current_yaml": current_yaml,
-            "modification_request": modification_request,
-        }
-
-        try:
-            async with session.post(
-                f"{self._base_url}/api/llm/modify_automation",
-                json=payload,
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
-                if data.get("error"):
-                    _LOGGER.warning("Automation modification error: %s", data["error"])
-                    return ""
-                return data.get("new_yaml", "")
-        except aiohttp.ClientError as e:
-            _LOGGER.exception("Automation modification request failed")
-            raise RuntimeError(f"Add-on request failed: {e}") from e

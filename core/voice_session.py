@@ -119,6 +119,7 @@ class HGAVoiceSessionView(HomeAssistantView):
             conversation_id = data.get("conversation_id") or str(uuid4())
             device_id = data.get("device_id")
             language = data.get("language") or self._hass.config.language
+            context_metadata = data.get("context_metadata", {})
 
             # Get user from request
             user = request.get("hass_user")
@@ -168,6 +169,10 @@ class HGAVoiceSessionView(HomeAssistantView):
                 "instance_id": self._instance_id,
                 "instance_sig": instance_sig,  # Cryptographic proof of origin
             }
+
+            # Include context_metadata if provided (serialized as JSON string for LiveKit)
+            if context_metadata:
+                token_metadata["context_metadata"] = json.dumps(context_metadata)
 
             # Generate LiveKit token
             token = (
