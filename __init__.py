@@ -561,19 +561,35 @@ class HGAChatView(HomeAssistantView):
             return web.json_response({"error": str(e)}, status=500)
 
 
-class HGADeleteAutomationView(HomeAssistantView):
-    """Endpoint to delete an automation by ID.
+class HGAAutomationView(HomeAssistantView):
+    """Endpoint to get or delete an automation by ID.
 
-    Internal endpoint for add-on to trigger automation deletion.
+    GET: Returns automation config (alias, description, triggers, etc.)
+    DELETE: Removes automation from automations.yaml
     """
 
     url = "/api/hga/automation/{automation_id}"
-    name = "api:hga:automation:delete"
-    requires_auth = False  # Internal network only (add-on)
+    name = "api:hga:automation"
+    requires_auth = False
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
         self._hass = hass
+
+    async def get(self, request: web.Request, automation_id: str) -> web.Response:
+        """Get automation config by ID."""
+        if not automation_id:
+            return web.json_response({"error": "automation_id is required"}, status=400)
+
+        try:
+            automations = await _read_automations_file(self._hass)
+            for auto in automations:
+                if auto.get("id") == automation_id:
+                    return web.json_response(auto)
+            return web.json_response({"error": "Automation not found"}, status=404)
+        except Exception as e:
+            _LOGGER.exception("Failed to get automation %s", automation_id)
+            return web.json_response({"error": str(e)}, status=500)
 
     async def delete(self, request: web.Request, automation_id: str) -> web.Response:
         """Delete an automation by ID."""
@@ -708,7 +724,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     _LOGGER.info("Registered timer cleanup endpoint at /api/hga/timer_cleanup")
 
     # Register automation delete endpoint
-    hass.http.register_view(HGADeleteAutomationView(hass))
+    hass.http.register_view(HGAAutomationView(hass))
     _LOGGER.info("Registered automation delete endpoint at /api/hga/automation/{id}")
 
     # Register voice session endpoint if LiveKit is configured
