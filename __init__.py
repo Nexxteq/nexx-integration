@@ -44,6 +44,7 @@ from .core.ha_primitives import (
 )
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
+from .native_intent import try_native_intent
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -500,6 +501,24 @@ class HGAChatView(HomeAssistantView):
                 context_metadata,
             )
 
+            # Try native intent first (fast path, no LLM needed)
+            native_response = await try_native_intent(
+                hass=self._hass,
+                text=text,
+                context=request.get("hass_context"),
+                language=language,
+                device_id=device_id,
+            )
+            if native_response:
+                # Store exchange for injection into next LLM conversation
+                self._runtime_data.store_native_exchange(
+                    conversation_id, text, native_response
+                )
+                return web.json_response({
+                    "response": native_response,
+                    "conversation_id": conversation_id,
+                })
+
             # Register LLM API for tool callbacks
             # The add-on will call /api/hga/tool_callback/{conversation_id}
             llm_api = None
@@ -538,6 +557,9 @@ class HGAChatView(HomeAssistantView):
                     ha_token=ha_token,
                     ha_tools=pushed_tools,
                     ha_api_prompt=pushed_api_prompt,
+                    prior_native_exchanges=self._runtime_data.pop_native_exchanges(
+                        conversation_id
+                    ) or None,
                 )
 
                 _LOGGER.info(

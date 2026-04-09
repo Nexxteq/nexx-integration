@@ -21,6 +21,7 @@ from homeassistant.helpers import device_registry as dr, intent, llm
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
+from .native_intent import try_native_intent
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -102,6 +103,26 @@ class HGAConversationEntity(
         runtime_data = self.entry.runtime_data
         addon_client = runtime_data.addon_client
 
+        # Try native intent first (fast path, no LLM needed)
+        native_response = await try_native_intent(
+            hass=self.hass,
+            text=user_input.text,
+            context=user_input.context,
+            language=user_input.language,
+            device_id=user_input.device_id,
+        )
+        if native_response:
+            # Store exchange for injection into next LLM conversation
+            runtime_data.store_native_exchange(
+                conversation_id, user_input.text, native_response
+            )
+            intent_response = intent.IntentResponse(language=user_input.language)
+            intent_response.async_set_speech(native_response)
+            return conversation.ConversationResult(
+                response=intent_response,
+                conversation_id=conversation_id,
+            )
+
         # Register LLM API for tool callbacks
         # The add-on will call /api/hga/tool_callback/{conversation_id}
         llm_api = None
@@ -161,6 +182,9 @@ class HGAConversationEntity(
                 ha_token="",
                 ha_tools=pushed_tools,
                 ha_api_prompt=pushed_api_prompt,
+                prior_native_exchanges=runtime_data.pop_native_exchanges(
+                    conversation_id
+                ) or None,
             )
 
             # Build response

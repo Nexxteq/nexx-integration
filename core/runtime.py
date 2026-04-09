@@ -22,6 +22,8 @@ class HGAData:
     instance_secret: str = ""  # Shared secret for HMAC signatures
     # Store LLM APIs by conversation_id for tool callbacks
     _llm_apis: dict[str, llm.APIInstance] = field(default_factory=dict)
+    # Buffer for native intent exchanges (pushed to addon with next LLM request)
+    _native_exchanges: dict[str, list[dict[str, str]]] = field(default_factory=dict)
 
     def register_llm_api(self, conversation_id: str, llm_api: llm.APIInstance) -> None:
         """Register an LLM API for a conversation (for tool callbacks)."""
@@ -34,6 +36,22 @@ class HGAData:
     def get_llm_api(self, conversation_id: str) -> llm.APIInstance | None:
         """Get the LLM API for a conversation."""
         return self._llm_apis.get(conversation_id)
+
+    def store_native_exchange(
+        self, conversation_id: str, user_text: str, response_text: str
+    ) -> None:
+        """Store a native intent exchange for later injection into LLM context."""
+        if conversation_id not in self._native_exchanges:
+            self._native_exchanges[conversation_id] = []
+        self._native_exchanges[conversation_id].append(
+            {"user": user_text, "assistant": response_text}
+        )
+
+    def pop_native_exchanges(
+        self, conversation_id: str
+    ) -> list[dict[str, str]]:
+        """Pop buffered native exchanges for a conversation (clears the buffer)."""
+        return self._native_exchanges.pop(conversation_id, [])
 
 
 type HGAConfigEntry = ConfigEntry[HGAData]
