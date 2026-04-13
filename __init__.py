@@ -6,6 +6,7 @@ for AI processing. All LLM logic runs in the add-on.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -665,6 +666,19 @@ class HGATimerCleanupView(HomeAssistantView):
             return web.json_response({"error": str(e)}, status=500)
 
 
+async def _llm_api_sweeper(runtime_data: HGAData, interval_seconds: float) -> None:
+    """Periodically sweep stale llm_api registrations."""
+    try:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                runtime_data.sweep_stale_llm_apis()
+            except Exception:  # pragma: no cover - defensive
+                _LOGGER.exception("llm_api sweeper iteration failed")
+    except asyncio.CancelledError:
+        pass
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     """Set up Nexx Integration from a config entry."""
     _LOGGER.info("Setting up Nexx Integration")
@@ -784,6 +798,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # Register cleanup event listener for timer automations
     hass.bus.async_listen("hga_automation_cleanup", _create_automation_cleanup_handler(hass))
     _LOGGER.info("Registered automation cleanup event listener")
+
+    # Start background sweeper for stale llm_api registrations.
+    # Voice sessions register an llm_api on session creation but the
+    # integration never receives an "end" signal, so the TTL sweeper keeps
+    # _llm_apis from growing unbounded across reboots and crashed sessions.
+    sweep_interval = 5 * 60  # every 5 minutes
+    sweep_task = hass.async_create_background_task(
+        _llm_api_sweeper(entry.runtime_data, sweep_interval),
+        name="hga_llm_api_sweeper",
+    )
+    entry.async_on_unload(sweep_task.cancel)
+    _LOGGER.info("Started llm_api sweeper (interval=%ds)", sweep_interval)
 
     # Initialize notification sensors for Flutter app (non-admin users can subscribe to state_changed)
     hass.states.async_set("sensor.nexx_automations_updated", "initialized", {"reason": "startup"})

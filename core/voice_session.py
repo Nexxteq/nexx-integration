@@ -148,8 +148,15 @@ class HGAVoiceSessionView(HomeAssistantView):
             except Exception as e:
                 _LOGGER.warning("Failed to register LLM API: %s", e)
 
-            # Create room name
-            room_name = f"hga-{conversation_id[:8]}"
+            # Create room name - include a random suffix so each call (including
+            # retries after a failed first attempt) lands in a unique room.
+            # Without this, retrying with the same conversation_id would reuse
+            # the old room which may still have a stale agent worker, causing
+            # two workers to subscribe to the user's audio and produce doubled
+            # transcriptions and responses.
+            # The LangGraph conversation thread persists via conversation_id,
+            # independent of the LiveKit room name.
+            room_name = f"hga-{conversation_id[:8]}-{uuid4().hex[:6]}"
 
             # Compute cryptographic signature for security validation
             # This proves the token was created by this HA instance
@@ -191,8 +198,43 @@ class HGAVoiceSessionView(HomeAssistantView):
                 .to_jwt()
             )
 
+            # Create room and dispatch agent explicitly.
+            # The room must exist before dispatching, otherwise the dispatch
+            # can be dropped (especially on first attempt after reboot).
+            # If this fails the client receives 503 so it knows to retry
+            # rather than connecting to a room with no agent.
+            try:
+                lk_api = api.LiveKitAPI(
+                    self._livekit_url.replace("wss://", "https://"),
+                    self._livekit_api_key,
+                    self._livekit_api_secret,
+                )
+                try:
+                    await lk_api.room.create_room(
+                        api.CreateRoomRequest(name=room_name)
+                    )
+                    await lk_api.agent_dispatch.create_dispatch(
+                        api.CreateAgentDispatchRequest(
+                            room=room_name,
+                            agent_name="",
+                        )
+                    )
+                finally:
+                    await lk_api.aclose()
+            except Exception as dispatch_err:
+                _LOGGER.error(
+                    "Room/agent dispatch failed for conversation %s: %s",
+                    conversation_id,
+                    dispatch_err,
+                )
+                self._runtime_data.unregister_llm_api(conversation_id)
+                return web.json_response(
+                    {"error": f"Failed to dispatch voice agent: {dispatch_err}"},
+                    status=503,
+                )
+
             _LOGGER.info(
-                "Created voice session: conversation_id=%s, room=%s, instance_id=%s, signed=yes",
+                "Created voice session: conversation_id=%s, room=%s, instance_id=%s",
                 conversation_id,
                 room_name,
                 self._instance_id[:8],
@@ -209,4 +251,9 @@ class HGAVoiceSessionView(HomeAssistantView):
 
         except Exception as e:
             _LOGGER.exception("Failed to create voice session")
+            # Best-effort cleanup in case registration happened before the error
+            try:
+                self._runtime_data.unregister_llm_api(conversation_id)
+            except Exception:
+                pass
             return web.json_response({"error": str(e)}, status=500)
