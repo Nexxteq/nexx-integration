@@ -473,11 +473,26 @@ class HGAChatView(HomeAssistantView):
                 )
 
             text = data.get("text", "").strip()
-            if not text:
+            messages = data.get("messages")
+            if messages is not None and not isinstance(messages, list):
                 return web.json_response(
-                    {"error": "text is required"},
+                    {"error": "messages must be a list"},
                     status=400,
                 )
+            if not text and not messages:
+                return web.json_response(
+                    {"error": "text or messages is required"},
+                    status=400,
+                )
+
+            # When the client sends full history, the last user turn is also
+            # used as the text for native-intent matching. This keeps the
+            # fast path working without forcing the client to also send text.
+            if not text and messages:
+                for msg in reversed(messages):
+                    if msg.get("role") == "user" and msg.get("content"):
+                        text = str(msg["content"]).strip()
+                        break
 
             conversation_id = data.get("conversation_id") or str(uuid4())
             context_metadata = data.get("context_metadata", {})
@@ -495,8 +510,9 @@ class HGAChatView(HomeAssistantView):
                 ha_token = auth_header[7:]  # Remove "Bearer " prefix
 
             _LOGGER.info(
-                "Chat request: text=%s..., conversation_id=%s, has_token=%s, context_metadata=%s",
+                "Chat request: text=%s..., messages=%s, conversation_id=%s, has_token=%s, context_metadata=%s",
                 text[:50] if len(text) > 50 else text,
+                len(messages) if messages else 0,
                 conversation_id,
                 bool(ha_token),
                 context_metadata,
@@ -511,10 +527,14 @@ class HGAChatView(HomeAssistantView):
                 device_id=device_id,
             )
             if native_response:
-                # Store exchange for injection into next LLM conversation
-                self._runtime_data.store_native_exchange(
-                    conversation_id, text, native_response
-                )
+                # Only buffer the exchange when the client is NOT sending its
+                # own history. Clients that send `messages` already have the
+                # turn in their local state and will replay it on the next
+                # request — buffering here would double-inject it.
+                if messages is None:
+                    self._runtime_data.store_native_exchange(
+                        conversation_id, text, native_response
+                    )
                 return web.json_response({
                     "response": native_response,
                     "conversation_id": conversation_id,
@@ -549,7 +569,18 @@ class HGAChatView(HomeAssistantView):
                     pushed_tools = None
                     pushed_api_prompt = ""
 
-                # Forward to add-on with pushed tools
+                # Forward to add-on with pushed tools.
+                # Skip prior_native_exchanges injection when the client sent
+                # full history: the native turn is already in the client's
+                # local state and will be part of `messages`.
+                prior_exchanges = (
+                    None
+                    if messages is not None
+                    else (
+                        self._runtime_data.pop_native_exchanges(conversation_id)
+                        or None
+                    )
+                )
                 response_text = await self._runtime_data.addon_client.conversation(
                     text=text,
                     conversation_id=conversation_id,
@@ -558,9 +589,8 @@ class HGAChatView(HomeAssistantView):
                     ha_token=ha_token,
                     ha_tools=pushed_tools,
                     ha_api_prompt=pushed_api_prompt,
-                    prior_native_exchanges=self._runtime_data.pop_native_exchanges(
-                        conversation_id
-                    ) or None,
+                    prior_native_exchanges=prior_exchanges,
+                    messages=messages,
                 )
 
                 _LOGGER.info(
