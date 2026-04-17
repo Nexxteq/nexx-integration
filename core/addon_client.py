@@ -54,6 +54,7 @@ class AddonClient:
         ha_tools: list[dict[str, Any]] | None = None,
         ha_api_prompt: str = "",
         prior_native_exchanges: list[dict[str, str]] | None = None,
+        messages: list[dict[str, str]] | None = None,
     ) -> str:
         """
         Send a conversation request to the add-on.
@@ -63,7 +64,8 @@ class AddonClient:
         the add-on falls back to fetching from /api/hga/tools.
 
         Args:
-            text: User message text.
+            text: User message text (legacy single-turn field; addon ignores
+                it when ``messages`` is provided).
             conversation_id: Unique conversation ID.
             user_id: User identifier.
             context_metadata: Optional context (e.g., automation_id being discussed).
@@ -71,6 +73,9 @@ class AddonClient:
             ha_tools: Formatted HA tool schemas to push to add-on.
             ha_api_prompt: HA api_prompt (entity context) to push to add-on.
             prior_native_exchanges: Optional list of buffered native intent exchanges to inject into message history.
+            messages: Optional full conversation history as a list of
+                ``{"role": ..., "content": ...}`` entries. When provided, the
+                addon uses it directly and ignores ``text`` / the compat shim.
 
         Returns:
             The AI response text.
@@ -82,6 +87,8 @@ class AddonClient:
             "user_id": user_id,
             "context_metadata": context_metadata or {},
         }
+        if messages is not None:
+            payload["messages"] = messages
         if ha_token:
             payload["ha_token"] = ha_token
         if ha_tools is not None:
