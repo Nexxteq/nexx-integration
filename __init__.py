@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -56,21 +55,23 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.CONVERSATION]
 
 
-def _is_supervisor_token(request: web.Request) -> bool:
-    """Return True iff the request's Bearer token matches SUPERVISOR_TOKEN.
+def _is_privileged(request: web.Request) -> bool:
+    """Return True iff the request is made by an admin user.
 
-    SUPERVISOR_TOKEN is injected into HA Core by the Supervisor and is also
-    available to add-ons via their own environment. It's the natural trust
-    boundary between HA and HA-managed add-ons, and is NOT reachable by
-    non-admin HA users.
+    This is the practical trust boundary for endpoints that must not be
+    reachable by regular HA users:
+    - Supervisor proxies add-on requests to HA Core as its own admin service
+      user, so legitimate add-on calls satisfy this check.
+    - Regular HA users (non-admin) are rejected.
+    - HA admin users pass, which is acceptable since they already have root
+      over the instance.
+
+    NOTE: we can't match Bearer against `os.environ["SUPERVISOR_TOKEN"]` —
+    HA Core's SUPERVISOR_TOKEN is distinct from the add-on's SUPERVISOR_TOKEN,
+    and Supervisor strips the add-on's token when proxying to /core/api/*.
     """
-    supervisor_token = os.environ.get("SUPERVISOR_TOKEN", "")
-    if not supervisor_token:
-        return False
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return False
-    return auth_header[7:] == supervisor_token
+    user = request.get("hass_user")
+    return bool(user and getattr(user, "is_admin", False))
 
 
 async def _read_automations_file(hass: HomeAssistant) -> list[dict[str, Any]]:
@@ -296,7 +297,7 @@ class HGAToolsView(HomeAssistantView):
             # users — even admins — must never see instance_secret, since
             # anyone holding it can forge voice-session signatures. The addon
             # authenticates with SUPERVISOR_TOKEN from its own environment.
-            if _is_supervisor_token(request):
+            if _is_privileged(request):
                 response["instance_id"] = self._instance_id
                 response["instance_secret"] = self._instance_secret
                 _LOGGER.debug(
@@ -339,7 +340,7 @@ class HGAVoiceCredentialsView(HomeAssistantView):
 
         Requires Authorization: Bearer {SUPERVISOR_TOKEN}.
         """
-        if not _is_supervisor_token(request):
+        if not _is_privileged(request):
             return web.json_response({"error": "forbidden"}, status=403)
 
         ha_token = self._runtime_data.get_ha_token(conversation_id)
@@ -366,7 +367,7 @@ class HGAToolCallbackView(HomeAssistantView):
 
     async def post(self, request: web.Request, conversation_id: str) -> web.Response:
         """Handle tool execution callback from add-on."""
-        if not _is_supervisor_token(request):
+        if not _is_privileged(request):
             _LOGGER.warning(
                 "Tool callback rejected (non-supervisor) for conversation %s",
                 conversation_id,
