@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -53,6 +54,23 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.CONVERSATION]
+
+
+def _is_supervisor_token(request: web.Request) -> bool:
+    """Return True iff the request's Bearer token matches SUPERVISOR_TOKEN.
+
+    SUPERVISOR_TOKEN is injected into HA Core by the Supervisor and is also
+    available to add-ons via their own environment. It's the natural trust
+    boundary between HA and HA-managed add-ons, and is NOT reachable by
+    non-admin HA users.
+    """
+    supervisor_token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not supervisor_token:
+        return False
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return False
+    return auth_header[7:] == supervisor_token
 
 
 async def _read_automations_file(hass: HomeAssistant) -> list[dict[str, Any]]:
@@ -273,19 +291,21 @@ class HGAToolsView(HomeAssistantView):
                 "api_prompt": llm_api.api_prompt if llm_api else "",
             }
 
-            # Only include security credentials if authenticated
-            # This prevents exposure via unauthenticated requests
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
+            # Security credentials (instance_id, instance_secret) are only
+            # returned when the request bears the Supervisor token. Regular HA
+            # users — even admins — must never see instance_secret, since
+            # anyone holding it can forge voice-session signatures. The addon
+            # authenticates with SUPERVISOR_TOKEN from its own environment.
+            if _is_supervisor_token(request):
                 response["instance_id"] = self._instance_id
                 response["instance_secret"] = self._instance_secret
                 _LOGGER.debug(
-                    "Tools endpoint (authenticated): returning %d tools with security credentials",
+                    "Tools endpoint (supervisor): returning %d tools with security credentials",
                     len(ha_tools),
                 )
             else:
                 _LOGGER.debug(
-                    "Tools endpoint (unauthenticated): returning %d tools WITHOUT security credentials",
+                    "Tools endpoint (non-supervisor): returning %d tools WITHOUT security credentials",
                     len(ha_tools),
                 )
 
@@ -296,12 +316,48 @@ class HGAToolsView(HomeAssistantView):
             return web.json_response({"error": str(e)}, status=500)
 
 
+class HGAVoiceCredentialsView(HomeAssistantView):
+    """Return per-session credentials to the add-on worker.
+
+    Protected by SUPERVISOR_TOKEN so that credentials (the user's HA bearer)
+    can only be retrieved by the Supervisor-managed add-on, never by HA users
+    or external clients. The worker fetches this once per session after
+    validating the LiveKit participant's instance signature.
+    """
+
+    url = "/api/hga/voice/session/{conversation_id}/credentials"
+    name = "api:hga:voice:credentials"
+    requires_auth = False  # manual SUPERVISOR_TOKEN validation below
+
+    def __init__(self, hass: HomeAssistant, runtime_data: HGAData) -> None:
+        """Initialize the view."""
+        self._hass = hass
+        self._runtime_data = runtime_data
+
+    async def get(self, request: web.Request, conversation_id: str) -> web.Response:
+        """Return the stored HA token for this conversation.
+
+        Requires Authorization: Bearer {SUPERVISOR_TOKEN}.
+        """
+        if not _is_supervisor_token(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+
+        ha_token = self._runtime_data.get_ha_token(conversation_id)
+        return web.json_response({"ha_token": ha_token})
+
+
 class HGAToolCallbackView(HomeAssistantView):
-    """Handle tool callback requests from the HGA Add-on."""
+    """Handle tool callback requests from the HGA Add-on.
+
+    Gated on SUPERVISOR_TOKEN: the add-on always bears it, and no HA user or
+    external client should be able to invoke tool execution against an
+    arbitrary conversation_id. The user's HA token is looked up server-side
+    rather than trusted from the request body.
+    """
 
     url = "/api/hga/tool_callback/{conversation_id}"
     name = "api:hga:tool_callback"
-    requires_auth = False  # Add-on handles its own auth
+    requires_auth = False  # manual SUPERVISOR_TOKEN validation below
 
     def __init__(self, hass: HomeAssistant, runtime_data: HGAData) -> None:
         """Initialize the view."""
@@ -310,11 +366,19 @@ class HGAToolCallbackView(HomeAssistantView):
 
     async def post(self, request: web.Request, conversation_id: str) -> web.Response:
         """Handle tool execution callback from add-on."""
+        if not _is_supervisor_token(request):
+            _LOGGER.warning(
+                "Tool callback rejected (non-supervisor) for conversation %s",
+                conversation_id,
+            )
+            return web.json_response({"error": "forbidden"}, status=403)
         try:
             data = await request.json()
             tool_name = data.get("tool_name")
             tool_args = data.get("tool_args", {})
-            ha_token = data.get("ha_token", "")
+            # ha_token is looked up server-side from the session store; never
+            # trusted from the request body (the addon no longer sends it).
+            ha_token = self._runtime_data.get_ha_token(conversation_id)
 
             _LOGGER.info(
                 "=== TOOL CALLBACK ===\n"
@@ -780,6 +844,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # Register webhook for tool callbacks
     hass.http.register_view(HGAToolCallbackView(hass, entry.runtime_data))
     _LOGGER.info("Registered tool callback webhook")
+
+    # Register voice session credentials endpoint (SUPERVISOR_TOKEN gated).
+    # The addon fetches the user's HA token from here so it never has to
+    # travel inside a LiveKit JWT.
+    hass.http.register_view(HGAVoiceCredentialsView(hass, entry.runtime_data))
+    _LOGGER.info("Registered voice session credentials endpoint")
 
     # Register chat endpoint (direct API - bypasses HA conversation API)
     hass.http.register_view(HGAChatView(hass, entry.runtime_data))

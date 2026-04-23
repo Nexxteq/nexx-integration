@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -31,22 +32,30 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-def _compute_instance_signature(instance_id: str, conversation_id: str, secret: str) -> str:
-    """Compute HMAC-SHA256 signature for instance validation.
+# Number of seconds a voice session token remains valid for worker validation.
+# The worker compares server-provided `exp` against its own clock at join time,
+# so the window only needs to cover the mobile->LK->worker handshake.
+SESSION_EXP_WINDOW_SECONDS = 300
 
-    This signature proves the token was created by this HA instance.
-    Even if an attacker knows the instance_id, they cannot forge
-    a valid signature without the shared secret.
 
-    Args:
-        instance_id: The HA instance ID
-        conversation_id: The conversation/thread ID
-        secret: The shared secret
+def _compute_instance_signature(
+    instance_id: str,
+    conversation_id: str,
+    room_name: str,
+    exp: int,
+    secret: str,
+) -> str:
+    """Compute HMAC-SHA256 signature for voice-session validation.
+
+    Binds the signature to (instance_id, conversation_id, room_name, exp) so a
+    leaked signature cannot be replayed in a different room or after the
+    expiry window. The secret stays server-side in both HA (integration) and
+    the addon (fetched at prewarm via SUPERVISOR_TOKEN).
 
     Returns:
         Hex-encoded HMAC-SHA256 signature
     """
-    message = f"{instance_id}:{conversation_id}".encode()
+    message = f"{instance_id}:{conversation_id}:{room_name}:{exp}".encode()
     return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
 
 
@@ -125,11 +134,16 @@ class HGAVoiceSessionView(HomeAssistantView):
             user = request.get("hass_user")
             user_id = user.id if user else "default_user"
 
-            # Extract HA token from Authorization header for downstream API calls (e.g., Nexx API)
+            # Extract HA token from Authorization header for downstream API calls (e.g., Nexx API).
+            # The token is stored server-side keyed by conversation_id and fetched by the
+            # worker via /api/hga/voice/session/{id}/credentials using SUPERVISOR_TOKEN.
+            # It is NOT embedded in LiveKit JWT metadata — JWTs are signed but not encrypted.
             ha_token = ""
             auth_header = request.headers.get("Authorization", "")
             if auth_header.startswith("Bearer "):
                 ha_token = auth_header[7:]  # Remove "Bearer " prefix
+            if ha_token:
+                self._runtime_data.store_ha_token(conversation_id, ha_token)
 
             # Register LLM API for tool callbacks
             # The add-on will call /api/hga/tool_callback/{conversation_id}
@@ -158,23 +172,29 @@ class HGAVoiceSessionView(HomeAssistantView):
             # independent of the LiveKit room name.
             room_name = f"hga-{conversation_id[:8]}-{uuid4().hex[:6]}"
 
-            # Compute cryptographic signature for security validation
-            # This proves the token was created by this HA instance
+            # Compute cryptographic signature for security validation.
+            # Bound to (instance_id, conversation_id, room_name, exp) so a
+            # leaked sig cannot be replayed in another room or after expiry.
+            exp = int(time.time()) + SESSION_EXP_WINDOW_SECONDS
             instance_sig = _compute_instance_signature(
                 self._instance_id,
                 conversation_id,
+                room_name,
+                exp,
                 self._instance_secret,
             )
 
-            # Build metadata for token (security: no tools/entities exposed)
-            # The add-on derives callback URL from its HA_URL config
-            # instance_id + instance_sig ensure the worker validates this request
+            # Build metadata for token. Deliberately excludes ha_token — the
+            # worker fetches it server-side via the credentials endpoint.
+            # Anyone who captures the JWT sees only public identifiers +
+            # a signature over them; no reusable secrets.
             token_metadata = {
                 "thread_id": conversation_id,
                 "user_id": user_id,
-                "ha_token": ha_token,
                 "instance_id": self._instance_id,
-                "instance_sig": instance_sig,  # Cryptographic proof of origin
+                "instance_sig": instance_sig,
+                "room_name": room_name,
+                "exp": exp,
             }
 
             # Include context_metadata if provided (serialized as JSON string for LiveKit)
@@ -238,6 +258,7 @@ class HGAVoiceSessionView(HomeAssistantView):
                     dispatch_err,
                 )
                 self._runtime_data.unregister_llm_api(conversation_id)
+                self._runtime_data.forget_ha_token(conversation_id)
                 return web.json_response(
                     {"error": f"Failed to dispatch voice agent: {dispatch_err}"},
                     status=503,
@@ -264,6 +285,7 @@ class HGAVoiceSessionView(HomeAssistantView):
             # Best-effort cleanup in case registration happened before the error
             try:
                 self._runtime_data.unregister_llm_api(conversation_id)
+                self._runtime_data.forget_ha_token(conversation_id)
             except Exception:
                 pass
             return web.json_response({"error": str(e)}, status=500)
