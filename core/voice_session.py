@@ -216,7 +216,7 @@ class HGAVoiceSessionView(HomeAssistantView):
                     await lk_api.agent_dispatch.create_dispatch(
                         api.CreateAgentDispatchRequest(
                             room=room_name,
-                            agent_name="",
+                            agent_name=f"nexx-{self._instance_id}",
                         )
                     )
                 finally:
