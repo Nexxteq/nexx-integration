@@ -198,11 +198,20 @@ class HGAVoiceSessionView(HomeAssistantView):
                 .to_jwt()
             )
 
-            # Create room and dispatch agent explicitly.
-            # The room must exist before dispatching, otherwise the dispatch
-            # can be dropped (especially on first attempt after reboot).
-            # If this fails the client receives 503 so it knows to retry
-            # rather than connecting to a room with no agent.
+            # Create room with the dispatch bundled in.
+            #
+            # Using CreateRoomRequest.agents to declare the agent at room
+            # creation time (instead of a separate create_dispatch call)
+            # prevents LiveKit's auto-dispatch from firing on this room.
+            # With multiple HA instances sharing one LiveKit project,
+            # auto-dispatch on create_room would fan the room out to any
+            # worker still registered with an empty agent_name — i.e.
+            # tenants on the old code — which would then reject the
+            # signature and publish auth_failed on the data channel.
+            # By pre-declaring the named agent, LK routes to it directly
+            # and skips the empty-name pool entirely. Each HA's voice
+            # sessions are isolated the moment it deploys this change,
+            # independent of when other HAs upgrade.
             try:
                 lk_api = api.LiveKitAPI(
                     self._livekit_url.replace("wss://", "https://"),
@@ -211,12 +220,13 @@ class HGAVoiceSessionView(HomeAssistantView):
                 )
                 try:
                     await lk_api.room.create_room(
-                        api.CreateRoomRequest(name=room_name)
-                    )
-                    await lk_api.agent_dispatch.create_dispatch(
-                        api.CreateAgentDispatchRequest(
-                            room=room_name,
-                            agent_name="",
+                        api.CreateRoomRequest(
+                            name=room_name,
+                            agents=[
+                                api.RoomAgentDispatch(
+                                    agent_name=f"nexx-{self._instance_id}",
+                                ),
+                            ],
                         )
                     )
                 finally:
