@@ -37,6 +37,12 @@ class HGAData:
     # can be swept. Text paths still unregister explicitly in finally blocks
     # and are unaffected by the TTL.
     _llm_api_registered_at: dict[str, float] = field(default_factory=dict)
+    # Server-side storage for per-session HA tokens. Keeps the user's HA
+    # bearer token out of LiveKit JWT metadata (which is signed but not
+    # encrypted). The worker fetches this over the authenticated credentials
+    # endpoint using its SUPERVISOR_TOKEN.
+    _ha_tokens: dict[str, str] = field(default_factory=dict)
+    _ha_token_registered_at: dict[str, float] = field(default_factory=dict)
     # Buffer for native intent exchanges (pushed to addon with next LLM request)
     _native_exchanges: dict[str, list[dict[str, str]]] = field(default_factory=dict)
 
@@ -76,7 +82,43 @@ class HGAData:
                 len(stale),
                 int(ttl_seconds),
             )
+        # Also sweep stale ha_tokens on the same cadence — they share a
+        # lifecycle with voice sessions.
+        stale_tokens = [
+            cid
+            for cid, registered_at in self._ha_token_registered_at.items()
+            if registered_at < cutoff
+        ]
+        for cid in stale_tokens:
+            self._ha_tokens.pop(cid, None)
+            self._ha_token_registered_at.pop(cid, None)
+        if stale_tokens:
+            _LOGGER.info(
+                "Swept %d stale ha_token entries (ttl=%ds)",
+                len(stale_tokens),
+                int(ttl_seconds),
+            )
         return len(stale)
+
+    def store_ha_token(self, conversation_id: str, ha_token: str) -> None:
+        """Store the user's HA token for a voice session.
+
+        The token is fetched by the addon worker over the authenticated
+        credentials endpoint; it never ships in LiveKit JWT metadata.
+        """
+        if not ha_token:
+            return
+        self._ha_tokens[conversation_id] = ha_token
+        self._ha_token_registered_at[conversation_id] = time.monotonic()
+
+    def get_ha_token(self, conversation_id: str) -> str:
+        """Get the stored HA token for a conversation (empty if none)."""
+        return self._ha_tokens.get(conversation_id, "")
+
+    def forget_ha_token(self, conversation_id: str) -> None:
+        """Remove the stored HA token for a conversation."""
+        self._ha_tokens.pop(conversation_id, None)
+        self._ha_token_registered_at.pop(conversation_id, None)
 
     def store_native_exchange(
         self, conversation_id: str, user_text: str, response_text: str
