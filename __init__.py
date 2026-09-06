@@ -46,6 +46,7 @@ from .core.ha_primitives import (
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
+from .label_exposure import setup_label_exposure
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -916,6 +917,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     hass.states.async_set("sensor.nexx_automations_updated", "initialized", {"reason": "startup"})
     hass.states.async_set("sensor.nexx_scenes_updated", "initialized", {"reason": "startup"})
     _LOGGER.info("Initialized sensor.nexx_automations_updated and sensor.nexx_scenes_updated")
+
+    # Mirror HA's "conversation" Assist exposure to the EXPOSE_LABEL label.
+    setup_label_exposure(hass, entry)
 
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
