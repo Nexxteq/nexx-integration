@@ -24,3 +24,7 @@ SIGNAL_HGA_RECOGNIZED: Final[str] = "hga_recognized"
 # Instance isolation keys (stored in config entry data)
 CONF_INSTANCE_ID: Final[str] = "instance_id"
 CONF_INSTANCE_SECRET: Final[str] = "instance_secret"  # Shared secret for HMAC signatures
+
+# Entity label that gates Assist exposure. Entities carrying this label are
+# exposed to the "conversation" assistant; all others are unexposed.
+EXPOSE_LABEL: Final[str] = "nexxteq_expose"
