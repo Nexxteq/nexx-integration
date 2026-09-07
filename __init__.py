@@ -584,27 +584,24 @@ class HGAChatView(HomeAssistantView):
                 context_metadata,
             )
 
-            # Try native intent first (fast path, no LLM needed)
-            native_response = await try_native_intent(
-                hass=self._hass,
-                text=text,
-                context=request.get("hass_context"),
-                language=language,
-                device_id=device_id,
-            )
-            if native_response:
-                # Only buffer the exchange when the client is NOT sending its
-                # own history. Clients that send `messages` already have the
-                # turn in their local state and will replay it on the next
-                # request — buffering here would double-inject it.
-                if messages is None:
-                    self._runtime_data.store_native_exchange(
-                        conversation_id, text, native_response
-                    )
-                return web.json_response({
-                    "response": native_response,
-                    "conversation_id": conversation_id,
-                })
+            # NATIVE INTENT PRE-PASS DISABLED — every request now routes through
+            # the cloud LLM path (pure cloud route). To re-enable, uncomment.
+            # native_response = await try_native_intent(
+            #     hass=self._hass,
+            #     text=text,
+            #     context=request.get("hass_context"),
+            #     language=language,
+            #     device_id=device_id,
+            # )
+            # if native_response:
+            #     if messages is None:
+            #         self._runtime_data.store_native_exchange(
+            #             conversation_id, text, native_response
+            #         )
+            #     return web.json_response({
+            #         "response": native_response,
+            #         "conversation_id": conversation_id,
+            #     })
 
             # Register LLM API for tool callbacks
             # The add-on will call /api/hga/tool_callback/{conversation_id}

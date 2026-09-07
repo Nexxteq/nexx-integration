@@ -103,25 +103,26 @@ class HGAConversationEntity(
         runtime_data = self.entry.runtime_data
         addon_client = runtime_data.addon_client
 
-        # Try native intent first (fast path, no LLM needed)
-        native_response = await try_native_intent(
-            hass=self.hass,
-            text=user_input.text,
-            context=user_input.context,
-            language=user_input.language,
-            device_id=user_input.device_id,
-        )
-        if native_response:
-            # Store exchange for injection into next LLM conversation
-            runtime_data.store_native_exchange(
-                conversation_id, user_input.text, native_response
-            )
-            intent_response = intent.IntentResponse(language=user_input.language)
-            intent_response.async_set_speech(native_response)
-            return conversation.ConversationResult(
-                response=intent_response,
-                conversation_id=conversation_id,
-            )
+        # NATIVE INTENT PRE-PASS DISABLED — every request now routes through the
+        # cloud LLM path (pure cloud route). To re-enable, uncomment this block.
+        # native_response = await try_native_intent(
+        #     hass=self.hass,
+        #     text=user_input.text,
+        #     context=user_input.context,
+        #     language=user_input.language,
+        #     device_id=user_input.device_id,
+        # )
+        # if native_response:
+        #     # Store exchange for injection into next LLM conversation
+        #     runtime_data.store_native_exchange(
+        #         conversation_id, user_input.text, native_response
+        #     )
+        #     intent_response = intent.IntentResponse(language=user_input.language)
+        #     intent_response.async_set_speech(native_response)
+        #     return conversation.ConversationResult(
+        #         response=intent_response,
+        #         conversation_id=conversation_id,
+        #     )
 
         # Register LLM API for tool callbacks
         # The add-on will call /api/hga/tool_callback/{conversation_id}
