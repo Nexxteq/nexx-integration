@@ -21,6 +21,7 @@ from homeassistant.helpers import device_registry as dr, intent, llm
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
+from .floor_context import enrich_api_prompt
 from .native_intent import try_native_intent
 
 if TYPE_CHECKING:
@@ -163,7 +164,7 @@ class HGAConversationEntity(
                     _format_tool_for_openai(tool, llm_api.custom_serializer)
                     for tool in llm_api.tools
                 ]
-                pushed_api_prompt = llm_api.api_prompt
+                pushed_api_prompt = enrich_api_prompt(self.hass, llm_api.api_prompt)
             else:
                 pushed_tools = None
                 pushed_api_prompt = ""
