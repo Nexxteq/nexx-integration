@@ -47,6 +47,7 @@ from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
+from .floor_context import enrich_api_prompt
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -290,7 +291,11 @@ class HGAToolsView(HomeAssistantView):
             # Build response - always include tools
             response: dict[str, Any] = {
                 "tools": ha_tools,
-                "api_prompt": llm_api.api_prompt if llm_api else "",
+                "api_prompt": (
+                    enrich_api_prompt(self._hass, llm_api.api_prompt)
+                    if llm_api
+                    else ""
+                ),
             }
 
             # Security credentials (instance_id, instance_secret) are only
@@ -627,7 +632,9 @@ class HGAChatView(HomeAssistantView):
                         _format_tool_for_openai(tool, llm_api.custom_serializer)
                         for tool in llm_api.tools
                     ]
-                    pushed_api_prompt = llm_api.api_prompt
+                    pushed_api_prompt = enrich_api_prompt(
+                        self._hass, llm_api.api_prompt
+                    )
                 else:
                     pushed_tools = None
                     pushed_api_prompt = ""
