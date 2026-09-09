@@ -26,23 +26,32 @@ explicit "No floor assigned" heading.
 - **Floorless areas:** grouped under a "No floor assigned" heading, listed last.
 - **Placement:** injected in the **integration** (only place with registry access),
   appended **after** the full `api_prompt` at all three call sites.
-- **Empty home:** if there are no floors and no areas, append nothing (return `""`)
-  so the prompt stays byte-stable for homes that don't use floors.
+- **No floors defined:** the block is floor-centric, so if the registry has no
+  floors at all, append nothing (return `""`) — the entity list already carries
+  area info. Keeps the prompt byte-stable for homes that don't use floors.
 
 ## Architecture
 
 The add-on receives `api_prompt` as an opaque string and has no access to HA's
 registries, so all logic lives in the integration.
 
-New module: `floor_context.py`
+Two modules, mirroring the `exposure_plan.py` (pure) / `label_exposure.py`
+(HA-importing) split:
 
-- `format_floor_map(floors, areas_by_floor, unassigned) -> str`
-  Pure function. Takes plain data (already sorted/grouped) and returns the text
-  block (or `""` when there is nothing to show). Unit-testable without HA — mirrors
-  how `exposure_plan.plan_exposure_changes` isolates pure logic.
+`floor_plan.py` — **pure, no HA imports** (loaded by file path in unit tests):
+
+- `format_floor_map(ordered_floors, unassigned) -> str`
+  Takes already-sorted plain data — `ordered_floors` is a list of
+  `(floor_name, [area_name, ...])`, `unassigned` is `[area_name, ...]` — and
+  returns the text block. Skips any floor with an empty area list. Returns `""`
+  when there are no floors and no unassigned areas.
+
+`floor_context.py` — **HA-importing wrapper**:
+
 - `build_floor_map_block(hass) -> str`
-  Reads `floor_registry` + `area_registry`, groups areas by `floor_id`, orders
-  floors by `level` then name, sorts areas by name, delegates to
+  Reads `floor_registry` + `area_registry`. If no floors are defined, returns
+  `""`. Otherwise groups areas by `floor_id`, orders floors by `level` then name,
+  sorts areas by name, collects floorless areas as `unassigned`, and delegates to
   `format_floor_map`. Fail-soft: any exception returns `""`.
 - `enrich_api_prompt(hass, base_prompt) -> str`
   Thin wrapper: returns `base_prompt` unchanged if the block is empty, else
@@ -90,7 +99,7 @@ Not every area contains a controllable device; rely on the device list above for
 
 - Registry reads wrapped in `try/except`; failure returns `""` (append nothing),
   matching the existing fail-soft posture around `async_get_api`.
-- No floors and no areas → `""`.
+- No floors defined → `""`.
 - Area whose `floor_id` points at a missing/deleted floor → treated as unassigned.
 
 ## Testing
