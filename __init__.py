@@ -16,7 +16,6 @@ from aiohttp import web
 
 from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.http import HomeAssistantView
-from voluptuous_openapi import convert
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant
@@ -48,6 +47,7 @@ from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
 from .floor_context import enrich_api_prompt
+from .tool_schema import is_json_serializable, schema_to_openapi
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -222,7 +222,9 @@ def _format_tool_for_openai(
     """Format Home Assistant LLM tools to be compatible with OpenAI format."""
     tool_spec = {
         "name": tool.name,
-        "parameters": convert(tool.parameters, custom_serializer=custom_serializer),
+        "parameters": schema_to_openapi(
+            tool.parameters, custom_serializer=custom_serializer
+        ),
     }
     if tool.description:
         tool_spec["description"] = tool.description
@@ -280,13 +282,31 @@ class HGAToolsView(HomeAssistantView):
             # Get LLM API
             llm_api = await llm.async_get_api(self._hass, "assist", llm_context)
 
-            # Format tools for OpenAI
+            # Format tools for OpenAI. Convert each tool independently and verify
+            # it is JSON-serializable before committing it to the response, so a
+            # single tool with an unconvertible schema can never take down the
+            # whole endpoint (it is skipped and logged instead).
             ha_tools: list[dict[str, Any]] = []
             if llm_api and llm_api.tools:
-                ha_tools = [
-                    _format_tool_for_openai(tool, llm_api.custom_serializer)
-                    for tool in llm_api.tools
-                ]
+                for tool in llm_api.tools:
+                    try:
+                        formatted = _format_tool_for_openai(
+                            tool, llm_api.custom_serializer
+                        )
+                    except Exception:  # noqa: BLE001 - one bad tool must not 500 the endpoint
+                        _LOGGER.warning(
+                            "Skipping tool %s: schema conversion failed",
+                            getattr(tool, "name", "<unknown>"),
+                            exc_info=True,
+                        )
+                        continue
+                    if not is_json_serializable(formatted):
+                        _LOGGER.warning(
+                            "Skipping tool %s: converted schema is not JSON-serializable",
+                            getattr(tool, "name", "<unknown>"),
+                        )
+                        continue
+                    ha_tools.append(formatted)
 
             # Build response - always include tools
             response: dict[str, Any] = {
