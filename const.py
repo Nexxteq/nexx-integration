@@ -15,7 +15,12 @@ CONF_LIVEKIT_API_SECRET: Final[str] = "livekit_api_secret"
 # Note: CONF_LLM_HASS_API is imported from homeassistant.const
 
 # Default values
-DEFAULT_ADDON_URL: Final[str] = "http://localhost:5001"
+# The integration runs inside HA Core, so "localhost" is HA Core itself, not
+# the add-on container. HA add-ons address each other via the Supervisor DNS
+# hostname (local-<slug>); the add-on's slug is "nexx_conversation". This
+# hostname is stable across Supervisor variants (unlike the Docker container
+# name), matching how the add-on reaches the Nexx API (see addon config.yaml).
+DEFAULT_ADDON_URL: Final[str] = "http://local-nexx_conversation:5001"
 
 # Signals for dispatcher (for future use with image/sensor platforms)
 SIGNAL_HGA_NEW_LATEST: Final[str] = "hga_new_latest"
