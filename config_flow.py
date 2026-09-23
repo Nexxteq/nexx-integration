@@ -62,16 +62,25 @@ class HomeGenerativeAgentSlimConfigFlow(
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            # Validate add-on URL
+            # Reachability is checked for logging only — it must NOT block entry
+            # creation. On a fresh install the add-on cannot fully start until
+            # this integration registers /api/hga/tools, so gating setup on the
+            # add-on being up creates a mutual startup deadlock. async_setup_entry
+            # already treats an unreachable add-on as a non-fatal warning and
+            # brings up the tools endpoint regardless.
             addon_url = user_input.get(CONF_ADDON_URL, DEFAULT_ADDON_URL)
             if not await _validate_addon_url(addon_url):
-                errors[CONF_ADDON_URL] = "addon_not_reachable"
-            else:
-                # Create entry
-                return self.async_create_entry(
-                    title="Nexx Integration",
-                    data=user_input,
+                _LOGGER.warning(
+                    "Add-on not reachable at %s during setup; creating the entry "
+                    "anyway so /api/hga/tools registers and the add-on can start. "
+                    "HTTP chat will begin working once the add-on is up; verify "
+                    "the URL if it stays unavailable.",
+                    addon_url,
                 )
+            return self.async_create_entry(
+                title="Nexx Integration",
+                data=user_input,
+            )
 
         # Build schema
         data_schema = vol.Schema(
@@ -134,15 +143,20 @@ class HomeGenerativeAgentOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            # Validate add-on URL
+            # Non-blocking reachability check (same rationale as the initial
+            # setup step): never trap the user in a broken state just because
+            # the add-on happens to be down while they reconfigure.
             addon_url = user_input.get(
                 CONF_ADDON_URL,
                 self.config_entry.data.get(CONF_ADDON_URL, DEFAULT_ADDON_URL),
             )
             if not await _validate_addon_url(addon_url):
-                errors[CONF_ADDON_URL] = "addon_not_reachable"
-            else:
-                return self.async_create_entry(title="", data=user_input)
+                _LOGGER.warning(
+                    "Add-on not reachable at %s while saving options; saving "
+                    "anyway. Verify the URL if HTTP chat stays unavailable.",
+                    addon_url,
+                )
+            return self.async_create_entry(title="", data=user_input)
 
         # Helper to get current value from options or data
         def get_current(key: str, default: Any = None) -> Any:

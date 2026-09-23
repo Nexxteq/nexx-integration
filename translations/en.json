@@ -12,7 +12,7 @@
           "livekit_api_secret": "LiveKit API Secret"
         },
         "data_description": {
-          "addon_url": "The URL where the HGA Add-on is running (e.g., http://localhost:5001)",
+          "addon_url": "The URL where the HGA Add-on is running (default: http://local-nexx_conversation:5001)",
           "llm_hass_api": "Select which Home Assistant API to use for device control",
           "livekit_url": "WebSocket URL for your LiveKit server (e.g., wss://your-server.livekit.cloud)",
           "livekit_api_key": "API key from your LiveKit project settings",
