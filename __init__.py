@@ -32,6 +32,7 @@ from .const import (
     DOMAIN,
 )
 from .core.addon_client import AddonClient
+from .core.identity import resolve_request_user_id
 from .core.ha_primitives import (
     call_service,
     get_states,
@@ -543,7 +544,6 @@ class HGAChatView(HomeAssistantView):
         {
             "text": "Turn on the lights",
             "conversation_id": "optional-uuid",
-            "user_id": "optional-user-id",
             "context_metadata": {}
         }
 
@@ -590,9 +590,9 @@ class HGAChatView(HomeAssistantView):
             device_id = data.get("device_id")
             language = data.get("language") or self._hass.config.language
 
-            # Get user from request
-            user = request.get("hass_user")
-            user_id = data.get("user_id") or (user.id if user else "default_user")
+            # Always the authenticated HA user: a body user_id would let one
+            # user read another user's memories.
+            user_id = resolve_request_user_id(request.get("hass_user"))
 
             # Extract HA token from Authorization header for downstream API calls
             ha_token = ""
