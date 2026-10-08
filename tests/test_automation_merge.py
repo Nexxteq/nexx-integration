@@ -21,6 +21,7 @@ def _load():
 
 
 check_merge_integrity = _load().check_merge_integrity
+atomic_write_text = _load().atomic_write_text
 
 
 def _auto(aid, alias="x"):
@@ -55,3 +56,23 @@ def test_dropped_existing_automation():
     existing = [_auto("a"), _auto("b")]
     final = [_auto("a")]  # b dropped
     assert check_merge_integrity(final, existing) is not None
+
+
+def test_atomic_write_creates_file(tmp_path):
+    target = tmp_path / "automations.yaml"
+    atomic_write_text(target, "hello: world\n")
+    assert target.read_text(encoding="utf-8") == "hello: world\n"
+
+
+def test_atomic_write_overwrites_existing(tmp_path):
+    target = tmp_path / "automations.yaml"
+    target.write_text("old: data\n", encoding="utf-8")
+    atomic_write_text(target, "new: data\n")
+    assert target.read_text(encoding="utf-8") == "new: data\n"
+
+
+def test_atomic_write_leaves_no_temp_files(tmp_path):
+    target = tmp_path / "automations.yaml"
+    atomic_write_text(target, "x: 1\n")
+    leftovers = [p.name for p in tmp_path.iterdir() if p.name != "automations.yaml"]
+    assert leftovers == []

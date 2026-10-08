@@ -54,3 +54,27 @@ def check_merge_integrity(
         return "serialized automations.yaml does not round-trip"
 
     return None
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Write ``content`` to ``path`` atomically.
+
+    Writes to a temp file in the same directory, fsyncs it, then ``os.replace``
+    over the target — an atomic rename on the same filesystem. A crash or error
+    mid-write can never leave a corrupt or half-written automations file.
+    """
+    path = Path(path)
+    directory = path.parent
+    fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=".automations.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
