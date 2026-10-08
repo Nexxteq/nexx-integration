@@ -18,7 +18,7 @@ from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import llm
 
 from .const import (
@@ -934,8 +934,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         _llm_api_sweeper(entry.runtime_data, sweep_interval),
         name="hga_llm_api_sweeper",
     )
-    entry.async_on_unload(sweep_task.cancel)
+    # Wrap the cancel in a callback that returns None. Task.cancel() returns a
+    # bool, and HA schedules any non-None on-unload return value as a task —
+    # on HA 2025.12+ that raises "a coroutine was expected, got True".
+    @callback
+    def _cancel_sweeper() -> None:
+        sweep_task.cancel()
+
+    entry.async_on_unload(_cancel_sweeper)
     _LOGGER.info("Started llm_api sweeper (interval=%ds)", sweep_interval)
+
+    # Reload the entry when options change (e.g. the add-on URL is edited in the
+    # Configure dialog) so the AddonClient is rebuilt with the new value.
+    # Without this, saved option changes never take effect until a manual reload
+    # or HA restart.
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     # Initialize notification sensors for Flutter app (non-admin users can subscribe to state_changed)
     hass.states.async_set("sensor.nexx_automations_updated", "initialized", {"reason": "startup"})

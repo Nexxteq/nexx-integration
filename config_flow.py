@@ -126,15 +126,16 @@ class HomeGenerativeAgentSlimConfigFlow(
         config_entry: config_entries.ConfigEntry,
     ) -> config_entries.OptionsFlow:
         """Get options flow handler."""
-        return HomeGenerativeAgentOptionsFlow(config_entry)
+        return HomeGenerativeAgentOptionsFlow()
 
 
 class HomeGenerativeAgentOptionsFlow(config_entries.OptionsFlow):
     """Options flow for Nexx Integration."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        """Initialize options flow."""
-        self.config_entry = config_entry
+    # Do NOT set self.config_entry here. Home Assistant provides it as a
+    # read-only property on OptionsFlow; assigning it was deprecated in
+    # 2024.11 and raises as of 2025.12 (the source of the "Config flow could
+    # not be loaded: 500" when opening the Configure dialog).
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None

@@ -17,10 +17,12 @@ CONF_LIVEKIT_API_SECRET: Final[str] = "livekit_api_secret"
 # Default values
 # The integration runs inside HA Core, so "localhost" is HA Core itself, not
 # the add-on container. HA add-ons address each other via the Supervisor DNS
-# hostname (local-<slug>); the add-on's slug is "nexx_conversation". This
-# hostname is stable across Supervisor variants (unlike the Docker container
-# name), matching how the add-on reaches the Nexx API (see addon config.yaml).
-DEFAULT_ADDON_URL: Final[str] = "http://local-nexx_conversation:5001"
+# hostname, which is the full add-on slug with underscores replaced by dashes.
+# The add-on's slug is "nexx_conversation"; as a local add-on its full slug is
+# "local_nexx_conversation", so the hostname is "local-nexx-conversation" (all
+# dashes). Underscores are invalid in hostnames and the newer HA OS resolver
+# (aiodns/c-ares) refuses to resolve them, so the name MUST use dashes.
+DEFAULT_ADDON_URL: Final[str] = "http://local-nexx-conversation:5001"
 
 # Signals for dispatcher (for future use with image/sensor platforms)
 SIGNAL_HGA_NEW_LATEST: Final[str] = "hga_new_latest"

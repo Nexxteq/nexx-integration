@@ -139,7 +139,7 @@ def test_default_addon_url_is_supervisor_dns_not_localhost():
     """
     url = config_flow.DEFAULT_ADDON_URL
     assert "localhost" not in url, url
-    assert url == "http://local-nexx_conversation:5001", url
+    assert url == "http://local-nexx-conversation:5001", url
 
 
 def test_step_user_creates_entry_when_addon_unreachable():
@@ -154,13 +154,13 @@ def test_step_user_creates_entry_when_addon_unreachable():
         flow = config_flow.HomeGenerativeAgentSlimConfigFlow()
         flow.hass = object()
         result = asyncio.run(
-            flow.async_step_user({"addon_url": "http://local-nexx_conversation:5001"})
+            flow.async_step_user({"addon_url": "http://local-nexx-conversation:5001"})
         )
     finally:
         config_flow._validate_addon_url = orig
 
     assert result["type"] == "create_entry", result
-    assert result["data"]["addon_url"] == "http://local-nexx_conversation:5001"
+    assert result["data"]["addon_url"] == "http://local-nexx-conversation:5001"
 
 
 def test_options_flow_creates_entry_when_addon_unreachable():
@@ -173,7 +173,7 @@ def test_options_flow_creates_entry_when_addon_unreachable():
     config_flow._validate_addon_url = _unreachable
     try:
         entry = sys.modules["homeassistant.config_entries"].ConfigEntry(
-            data={"addon_url": "http://local-nexx_conversation:5001"}
+            data={"addon_url": "http://local-nexx-conversation:5001"}
         )
         flow = config_flow.HomeGenerativeAgentOptionsFlow(entry)
         flow.hass = object()

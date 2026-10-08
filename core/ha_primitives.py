@@ -29,6 +29,8 @@ from homeassistant.helpers.recorder import get_instance as get_recorder_instance
 from homeassistant.helpers.recorder import session_scope as recorder_session_scope
 import homeassistant.util.dt as dt_util
 
+from .automation_merge import atomic_write_text, check_merge_integrity
+
 _LOGGER = logging.getLogger(__name__)
 
 # Constants for camera image
@@ -158,52 +160,109 @@ async def write_and_reload_automations(
 ) -> dict[str, Any]:
     """Validate, write automations to file, and reload.
 
-    Args (in tool_args):
-        automations: List of automation config dicts
-        validate_ids: Optional list of automation IDs to validate. If provided,
-            only automations with matching IDs are validated. If not provided,
-            all automations are validated (backward compatible).
+    Two modes:
+      * Legacy (no ``new_ids``): validate ``validate_ids`` (or all), write the
+        whole list, reload. Unchanged behaviour for existing callers.
+      * Transactional (``new_ids`` given): validate only the new automations
+        (alias + HA schema), partition valid/invalid (partial success), assemble
+        existing + valid-new, structural-integrity check the merge, write
+        atomically, reload. Returns {created, failed}.
     """
-    import aiofiles
-
     automations: list[dict[str, Any]] = tool_args.get("automations", [])
+    new_ids: list[str] | None = tool_args.get("new_ids", None)
     validate_ids: list[str] | None = tool_args.get("validate_ids", None)
 
     if not isinstance(automations, list):
         return _error("automations must be a list")
 
-    # Validate automations — all of them, or only those whose ID is in validate_ids
-    for auto in automations:
-        if validate_ids is not None and auto.get("id") not in validate_ids:
-            continue  # Skip validation for automations not in the validate list
+    if new_ids is None:
+        # ---- Legacy path (unchanged) ----
+        import aiofiles
+
+        for auto in automations:
+            if validate_ids is not None and auto.get("id") not in validate_ids:
+                continue
+            try:
+                await _async_validate_config_item(
+                    hass=hass, config=auto,
+                    raise_on_errors=True, warn_on_errors=False,
+                )
+            except Exception as err:
+                return _error(
+                    f"Validation failed for automation "
+                    f"'{auto.get('alias', auto.get('id', '?'))}': {err}"
+                )
+
+        automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
+        try:
+            async with aiofiles.open(automations_path, "w", encoding="utf-8") as f:
+                content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
+                await f.write(content)
+        except Exception as e:
+            _LOGGER.exception("Error writing automations file")
+            return _error(str(e))
+
+        try:
+            await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
+        except Exception as e:
+            _LOGGER.exception("Error reloading automations")
+            return _error(f"File written but reload failed: {e}")
+
+        return _success({"count": len(automations)})
+
+    # ---- Transactional path (new_ids given) ----
+    new_id_set = set(new_ids)
+    new = [a for a in automations
+           if isinstance(a, dict) and a.get("id") in new_id_set]
+    existing = [a for a in automations
+                if not (isinstance(a, dict) and a.get("id") in new_id_set)]
+
+    created: list[str] = []
+    failed: list[dict[str, Any]] = []
+    valid_new: list[dict[str, Any]] = []
+
+    for auto in new:
+        aid = auto.get("id")
+        alias = (auto.get("alias") or "").strip()
+        if not alias:
+            failed.append({"id": aid, "reason": "missing alias"})
+            continue
         try:
             await _async_validate_config_item(
-                hass=hass,
-                config=auto,
-                raise_on_errors=True,
-                warn_on_errors=False,
+                hass=hass, config=auto,
+                raise_on_errors=True, warn_on_errors=False,
             )
         except Exception as err:
-            return _error(f"Validation failed for automation '{auto.get('alias', auto.get('id', '?'))}': {err}")
+            failed.append({"id": aid, "alias": alias,
+                           "reason": f"invalid automation: {err}"})
+            continue
+        valid_new.append(auto)
+        created.append(aid)
 
-    # Write to file
+    if not valid_new:
+        return _success({"created": [], "failed": failed, "count": len(existing)})
+
+    final = existing + valid_new
+
+    integrity_error = check_merge_integrity(final, existing)
+    if integrity_error is not None:
+        return _error(f"Refusing to write automations.yaml: {integrity_error}")
+
     automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
+    content = yaml.dump(final, allow_unicode=True, sort_keys=False)
     try:
-        async with aiofiles.open(automations_path, "w", encoding="utf-8") as f:
-            content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
-            await f.write(content)
+        atomic_write_text(automations_path, content)
     except Exception as e:
         _LOGGER.exception("Error writing automations file")
         return _error(str(e))
 
-    # Reload automations
     try:
         await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
     except Exception as e:
         _LOGGER.exception("Error reloading automations")
         return _error(f"File written but reload failed: {e}")
 
-    return _success({"count": len(automations)})
+    return _success({"created": created, "failed": failed, "count": len(final)})
 
 
 # ---------------------------------------------------------------------------
