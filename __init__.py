@@ -681,6 +681,7 @@ class HGAChatView(HomeAssistantView):
                     ha_api_prompt=pushed_api_prompt,
                     prior_native_exchanges=prior_exchanges,
                     messages=messages,
+                    language=language,
                 )
 
                 _LOGGER.info(

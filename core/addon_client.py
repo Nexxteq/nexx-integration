@@ -55,6 +55,7 @@ class AddonClient:
         ha_api_prompt: str = "",
         prior_native_exchanges: list[dict[str, str]] | None = None,
         messages: list[dict[str, str]] | None = None,
+        language: str | None = None,
     ) -> str:
         """
         Send a conversation request to the add-on.
@@ -76,6 +77,8 @@ class AddonClient:
             messages: Optional full conversation history as a list of
                 ``{"role": ..., "content": ...}`` entries. When provided, the
                 addon uses it directly and ignores ``text`` / the compat shim.
+            language: User's language (e.g. "en", "pt"). The add-on asks HA's
+                intent engine in this language; without it, "en".
 
         Returns:
             The AI response text.
@@ -96,6 +99,8 @@ class AddonClient:
             payload["api_prompt"] = ha_api_prompt
         if prior_native_exchanges:
             payload["prior_native_exchanges"] = prior_native_exchanges
+        if language:
+            payload["language"] = language
 
         try:
             async with session.post(
