@@ -31,7 +31,7 @@ from .const import (
     DEFAULT_ADDON_URL,
     DOMAIN,
 )
-from .core.addon_client import AddonClient
+from .core.addon_client import AddonClient, body_language
 from .core.identity import resolve_request_user_id
 from .core.ha_primitives import (
     call_service,
@@ -591,7 +591,7 @@ class HGAChatView(HomeAssistantView):
             # The app's language (Profile). Only this one goes to the add-on:
             # without it the add-on uses "en" like voice. HA's own language is
             # just the fallback for the LLM context.
-            app_language = data.get("language")
+            app_language = body_language(data)
             language = app_language or self._hass.config.language
 
             # Always the authenticated HA user: a body user_id would let one

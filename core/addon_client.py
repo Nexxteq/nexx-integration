@@ -11,6 +11,12 @@ import aiohttp
 _LOGGER = logging.getLogger(__name__)
 
 
+def body_language(body: dict[str, Any]) -> str:
+    """The language the app sent in a chat body, or "" if none or not text."""
+    value = body.get("language")
+    return value.strip() if isinstance(value, str) else ""
+
+
 class AddonClient:
     """HTTP client for the HGA Add-on API."""
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -88,9 +89,19 @@ def test_a_language_that_is_not_text_is_left_out():
     assert "language" not in _payload_sent(language={"code": "pt"})
 
 
+def test_body_language_is_the_app_language_only_when_it_is_text():
+    body_language = _load().body_language
+    assert body_language({"language": "pt"}) == "pt"
+    assert body_language({"language": " en "}) == "en"
+    for body in ({}, {"language": None}, {"language": 1}, {"language": {"code": "pt"}}, {"language": "  "}):
+        assert body_language(body) == "", body
+
+
 def test_chat_endpoint_passes_only_the_app_language():
     # Not HA's own language: without one from the app the add-on uses "en",
     # like voice (an English command on a pt HA would miss HA's sentences).
+    source = (REPO / "__init__.py").read_text()
+    assert re.search(r"^\s*app_language = body_language\(data\)$", source, re.M)
     assert "language=app_language," in _addon_call("__init__.py")
 
 
@@ -102,6 +113,7 @@ if __name__ == "__main__":
     test_language_is_sent_to_the_addon()
     test_no_language_is_left_out()
     test_a_language_that_is_not_text_is_left_out()
+    test_body_language_is_the_app_language_only_when_it_is_text()
     test_chat_endpoint_passes_only_the_app_language()
     test_assist_agent_passes_the_user_input_language()
     print("ok")
