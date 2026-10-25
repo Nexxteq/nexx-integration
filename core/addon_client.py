@@ -78,7 +78,8 @@ class AddonClient:
                 ``{"role": ..., "content": ...}`` entries. When provided, the
                 addon uses it directly and ignores ``text`` / the compat shim.
             language: User's language (e.g. "en", "pt"). The add-on asks HA's
-                intent engine in this language; without it, "en".
+                intent engine in this language; without it, "en". Anything
+                that is not text is left out (the add-on would reject it).
 
         Returns:
             The AI response text.
@@ -99,7 +100,7 @@ class AddonClient:
             payload["api_prompt"] = ha_api_prompt
         if prior_native_exchanges:
             payload["prior_native_exchanges"] = prior_native_exchanges
-        if language:
+        if language and isinstance(language, str):
             payload["language"] = language
 
         try:

@@ -124,7 +124,7 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - `AddonClient` calls add-on HTTP API at configured URL (default `http://local-nexx_conversation:5001`, the Supervisor-internal hostname)
 - Endpoints called: `/api/conversation`, `/api/health`, `/api/analyze_image`. (`AddonClient.upsert_memory` still exists but the add-on removed `/api/upsert_memory`; the add-on's LLM memory now lives in its own `remember`/`forget` tools.)
 - The `user_id` sent to `/api/conversation` and put in voice JWT metadata **scopes per-user LLM memories in the add-on**, so it must always be the authenticated HA user (`core/identity.py`). Never take it from the request body.
-- `/api/conversation` also gets the user's `language`: `/api/hga/chat` sends the app's (body `language`, else HA's configured language); `conversation.py` sends `user_input.language`. The add-on's Jev router asks HA's intent engine in that language. Omitted when empty (the add-on then uses `en`). Tested in `tests/test_addon_language.py`.
+- `/api/conversation` also gets the user's `language`: `/api/hga/chat` sends only the app's (body `language`; HA's configured language is just the LLM-context fallback); `conversation.py` sends `user_input.language`. The add-on's Jev router asks HA's intent engine in that language. Omitted when empty or not text (the add-on then uses `en`, like voice). Tested in `tests/test_addon_language.py`.
 - Integration pushes tools with text conversation requests; add-on also pulls from `GET /api/hga/tools` (voice sessions, cache refresh)
 - Add-on calls HA primitives via `POST /api/hga/tool_callback/{conversation_id}`
 

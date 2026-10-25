@@ -82,8 +82,16 @@ def test_no_language_is_left_out():
     assert "language" not in _payload_sent()
 
 
-def test_chat_endpoint_passes_its_language():
-    assert "language=language," in _addon_call("__init__.py")
+def test_a_language_that_is_not_text_is_left_out():
+    # The add-on would answer 422 and the whole chat would fail.
+    assert "language" not in _payload_sent(language=1)
+    assert "language" not in _payload_sent(language={"code": "pt"})
+
+
+def test_chat_endpoint_passes_only_the_app_language():
+    # Not HA's own language: without one from the app the add-on uses "en",
+    # like voice (an English command on a pt HA would miss HA's sentences).
+    assert "language=app_language," in _addon_call("__init__.py")
 
 
 def test_assist_agent_passes_the_user_input_language():
@@ -93,6 +101,7 @@ def test_assist_agent_passes_the_user_input_language():
 if __name__ == "__main__":
     test_language_is_sent_to_the_addon()
     test_no_language_is_left_out()
-    test_chat_endpoint_passes_its_language()
+    test_a_language_that_is_not_text_is_left_out()
+    test_chat_endpoint_passes_only_the_app_language()
     test_assist_agent_passes_the_user_input_language()
     print("ok")

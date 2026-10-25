@@ -588,7 +588,11 @@ class HGAChatView(HomeAssistantView):
             conversation_id = data.get("conversation_id") or str(uuid4())
             context_metadata = data.get("context_metadata", {})
             device_id = data.get("device_id")
-            language = data.get("language") or self._hass.config.language
+            # The app's language (Profile). Only this one goes to the add-on:
+            # without it the add-on uses "en" like voice. HA's own language is
+            # just the fallback for the LLM context.
+            app_language = data.get("language")
+            language = app_language or self._hass.config.language
 
             # Always the authenticated HA user: a body user_id would let one
             # user read another user's memories.
@@ -681,7 +685,7 @@ class HGAChatView(HomeAssistantView):
                     ha_api_prompt=pushed_api_prompt,
                     prior_native_exchanges=prior_exchanges,
                     messages=messages,
-                    language=language,
+                    language=app_language,
                 )
 
                 _LOGGER.info(
