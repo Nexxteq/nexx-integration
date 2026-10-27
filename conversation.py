@@ -187,6 +187,7 @@ class HGAConversationEntity(
                 prior_native_exchanges=runtime_data.pop_native_exchanges(
                     conversation_id
                 ) or None,
+                language=user_input.language,
             )
 
             # Build response

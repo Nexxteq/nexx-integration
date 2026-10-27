@@ -11,6 +11,12 @@ import aiohttp
 _LOGGER = logging.getLogger(__name__)
 
 
+def body_language(body: dict[str, Any]) -> str:
+    """The language the app sent in a chat body, or "" if none or not text."""
+    value = body.get("language")
+    return value.strip() if isinstance(value, str) else ""
+
+
 class AddonClient:
     """HTTP client for the HGA Add-on API."""
 
@@ -55,6 +61,7 @@ class AddonClient:
         ha_api_prompt: str = "",
         prior_native_exchanges: list[dict[str, str]] | None = None,
         messages: list[dict[str, str]] | None = None,
+        language: str | None = None,
     ) -> str:
         """
         Send a conversation request to the add-on.
@@ -76,6 +83,9 @@ class AddonClient:
             messages: Optional full conversation history as a list of
                 ``{"role": ..., "content": ...}`` entries. When provided, the
                 addon uses it directly and ignores ``text`` / the compat shim.
+            language: User's language (e.g. "en", "pt"). The add-on asks HA's
+                intent engine in this language; without it, "en". Anything
+                that is not text is left out (the add-on would reject it).
 
         Returns:
             The AI response text.
@@ -96,6 +106,8 @@ class AddonClient:
             payload["api_prompt"] = ha_api_prompt
         if prior_native_exchanges:
             payload["prior_native_exchanges"] = prior_native_exchanges
+        if language and isinstance(language, str):
+            payload["language"] = language
 
         try:
             async with session.post(
