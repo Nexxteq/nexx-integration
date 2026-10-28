@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,28 @@ def _success(data: Any) -> dict[str, Any]:
 def _error(message: str) -> dict[str, Any]:
     """Return an error result."""
     return {"success": False, "error": message}
+
+
+def _json_safe(value: Any) -> Any:
+    """Recursively coerce a value into something json.dumps can serialize.
+
+    HA entity attributes routinely hold non-JSON types — datetimes (e.g.
+    ``sun.sun``'s ``next_rising``, an automation's ``last_triggered``),
+    ``timedelta``, tuples, enums. The tool-callback response is encoded with
+    aiohttp's default JSON encoder, which raises ``TypeError`` on those, so a
+    fetch-all ``get_states`` would 500. Normalize at the source here.
+    """
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +127,7 @@ async def get_states(
                 if state is not None:
                     states[entity_id] = {
                         "state": state.state,
-                        "attributes": dict(state.attributes),
+                        "attributes": _json_safe(dict(state.attributes)),
                         "last_changed": state.last_changed.isoformat(),
                     }
             return _success(states)
@@ -115,7 +137,7 @@ async def get_states(
             for state in all_states:
                 states[state.entity_id] = {
                     "state": state.state,
-                    "attributes": dict(state.attributes),
+                    "attributes": _json_safe(dict(state.attributes)),
                     "last_changed": state.last_changed.isoformat(),
                 }
             return _success(states)
