@@ -20,8 +20,11 @@ def _load():
     return mod
 
 
-check_merge_integrity = _load().check_merge_integrity
-atomic_write_text = _load().atomic_write_text
+_mod = _load()
+check_merge_integrity = _mod.check_merge_integrity
+atomic_write_text = _mod.atomic_write_text
+config_hash = _mod.config_hash
+upsert_entry = _mod.upsert_entry
 
 
 def _auto(aid, alias="x"):
@@ -76,3 +79,26 @@ def test_atomic_write_leaves_no_temp_files(tmp_path):
     atomic_write_text(target, "x: 1\n")
     leftovers = [p.name for p in tmp_path.iterdir() if p.name != "automations.yaml"]
     assert leftovers == []
+
+
+def test_hash_ignores_key_order():
+    assert config_hash({"a": 1, "b": 2}) == config_hash({"b": 2, "a": 1})
+
+
+def test_hash_changes_with_content():
+    assert config_hash({"a": 1}) != config_hash({"a": 2})
+
+
+def test_upsert_replaces_in_place():
+    out = upsert_entry([_auto("1"), _auto("2"), _auto("3")], _auto("2", "new"))
+    assert [a["id"] for a in out] == ["1", "2", "3"] and out[1]["alias"] == "new"
+
+
+def test_upsert_appends_new():
+    assert [a["id"] for a in upsert_entry([_auto("1")], _auto("2"))] == ["1", "2"]
+
+
+def test_upsert_does_not_mutate_input():
+    src = [_auto("1")]
+    upsert_entry(src, _auto("1", "new"))
+    assert src[0]["alias"] == "x"

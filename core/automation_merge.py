@@ -5,12 +5,48 @@ against a faulty merge corrupting the whole automations file.
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+def config_hash(entry: dict[str, Any]) -> str:
+    """Return a stable sha256 hex digest of an automation entry.
+
+    Key order does not matter, so the same configuration always hashes the same.
+    Used as an optimistic-concurrency token (``if_match``).
+    """
+    canonical = json.dumps(
+        entry,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def upsert_entry(
+    existing: list[dict[str, Any]], entry: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Return a new list with ``entry`` replacing the same-id item, or appended.
+
+    Replacement keeps the original position. ``existing`` is never mutated.
+    """
+    out = copy.deepcopy(existing)
+    new = copy.deepcopy(entry)
+    for index, item in enumerate(out):
+        if isinstance(item, dict) and item.get("id") == new.get("id"):
+            out[index] = new
+            return out
+    out.append(new)
+    return out
 
 
 def check_merge_integrity(
