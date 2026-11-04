@@ -187,8 +187,9 @@ async def read_automations_file(
 # Shared lock for every write to automations.yaml
 # ---------------------------------------------------------------------------
 
-# Held from reading the file until the reload has finished, by every code path
-# that writes automations.yaml, so two writers can never lose each other's work.
+# Taken by every code path that writes automations.yaml, from reading the file
+# until it is written (upsert and delete also hold it through the reload), so
+# two writers can never lose each other's work.
 # (Edits made in HA's own UI use a different lock; that race is accepted.)
 _AUTOMATIONS_LOCK = asyncio.Lock()
 
@@ -327,7 +328,9 @@ async def write_and_reload_automations(
         automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
         content = yaml.dump(final, allow_unicode=True, sort_keys=False)
         try:
-            atomic_write_text(automations_path, content)
+            await hass.async_add_executor_job(
+                atomic_write_text, automations_path, content
+            )
         except Exception as e:
             _LOGGER.exception("Error writing automations file")
             return _error(str(e))
@@ -378,7 +381,9 @@ async def delete_automation_entry(
         # Write back
         try:
             content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
-            atomic_write_text(automations_path, content)
+            await hass.async_add_executor_job(
+                atomic_write_text, automations_path, content
+            )
         except Exception as e:
             _LOGGER.exception("Error writing automations file")
             return _error(str(e))
@@ -412,7 +417,8 @@ async def upsert_automation(
 
     Returns ``{"success": True, "data": {"id", "entity_id", "hash"}}`` or
     ``{"success": False, "error", "code"}`` with code one of ``conflict``,
-    ``not_found``, ``invalid``, ``write_failed``.
+    ``not_found``, ``invalid``, ``write_failed`` (nothing changed) or
+    ``reload_failed`` (the file was written but the reload failed).
     """
     automation = tool_args.get("automation")
     if_match = tool_args.get("if_match")
@@ -467,7 +473,9 @@ async def upsert_automation(
             )
         try:
             content = yaml.dump(final, allow_unicode=True, sort_keys=False)
-            atomic_write_text(automations_path, content)
+            await hass.async_add_executor_job(
+                atomic_write_text, automations_path, content
+            )
         except Exception as e:
             _LOGGER.exception("Error writing automations file")
             return _error(str(e), "write_failed")
@@ -479,7 +487,7 @@ async def upsert_automation(
             )
         except Exception as e:
             _LOGGER.exception("Error reloading automations")
-            return _error(f"File written but reload failed: {e}", "write_failed")
+            return _error(f"File written but reload failed: {e}", "reload_failed")
 
         # 6. Tell the app to refresh.
         hass.states.async_set(

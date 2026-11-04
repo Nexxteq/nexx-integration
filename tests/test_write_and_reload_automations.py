@@ -1,13 +1,22 @@
-"""Behaviour tests for the two-phase (new_ids) write path.
+"""Behaviour tests for the automations.yaml write paths.
 
-Requires a Home Assistant test environment (pytest-homeassistant-custom-component
-or equivalent) because it exercises _async_validate_config_item. Run in CI.
+Run from the tests folder (see tests/conftest.py):
+
+    cd tests && ../.venv/bin/python -m pytest -q -p no:cacheprovider test_write_and_reload_automations.py
+
+The upsert and lock tests use a fake ``hass`` and run anywhere. The first three
+tests need the ``hass`` fixture of pytest-homeassistant-custom-component and
+are skipped when it is not installed.
 """
 from __future__ import annotations
 
 import pytest
 
-from core.ha_primitives import write_and_reload_automations
+import ha_stubs
+
+ha_stubs.install()  # only does anything when Home Assistant is not installed
+
+from core.ha_primitives import write_and_reload_automations  # noqa: E402
 
 
 def _valid(aid, alias="Pump on"):
@@ -67,7 +76,7 @@ import types
 
 import yaml
 
-import core.ha_primitives as prim
+import core.ha_primitives as prim  # noqa: E402
 from core.automation_merge import config_hash
 
 SENSOR = "sensor.nexx_automations_updated"
@@ -81,10 +90,13 @@ class _FakeHass:
         self.services = types.SimpleNamespace(async_call=self._async_call)
         self.states = types.SimpleNamespace(async_set=self._async_set)
         self.on_reload = None
+        self.reload_error = None
 
     async def _async_call(self, domain, service, data=None, blocking=False, **kw):
         self.calls.append((domain, service, blocking))
         await asyncio.sleep(0)  # yield, like a real reload would
+        if self.reload_error:
+            raise self.reload_error
         if self.on_reload:
             self.on_reload()
 
@@ -99,6 +111,7 @@ class _FakeHass:
 
 class _FakeRegistry:
     def async_get_entity_id(self, domain, platform, unique_id):
+        assert (domain, platform) == ("automation", "automation")
         return f"automation.{unique_id}"
 
 
@@ -238,3 +251,45 @@ async def test_delete_takes_lock(fake):
     )
     assert r_del["success"] and r_up["success"]
     assert _file_ids(path) == ["keeper"]
+
+
+@pytest.mark.asyncio
+async def test_upsert_unparsable_file_returns_write_failed_and_stays(fake):
+    hass, path = fake
+    path.write_text("- id: [unclosed\n  alias: {")
+    before = path.read_text()
+    res = await prim.upsert_automation(hass, {"automation": _valid("a")})
+    assert res["success"] is False and res["code"] == "write_failed"
+    assert path.read_text() == before
+    assert hass.calls == []
+
+
+@pytest.mark.asyncio
+async def test_upsert_must_exist_on_existing_id_succeeds(fake):
+    hass, path = fake
+    await prim.upsert_automation(hass, {"automation": _valid("a")})
+    res = await prim.upsert_automation(
+        hass, {"automation": _valid("a", "v2"), "must_exist": True})
+    assert res["success"] is True
+    assert yaml.safe_load(path.read_text())[0]["alias"] == "v2"
+
+
+@pytest.mark.asyncio
+async def test_upsert_if_match_on_missing_id_returns_conflict(fake):
+    hass, path = fake
+    await prim.upsert_automation(hass, {"automation": _valid("a")})
+    before = path.read_text()
+    res = await prim.upsert_automation(
+        hass, {"automation": _valid("gone"), "if_match": "anything"})
+    assert res["success"] is False and res["code"] == "conflict"
+    assert path.read_text() == before
+
+
+@pytest.mark.asyncio
+async def test_upsert_reload_failure_returns_reload_failed(fake):
+    hass, path = fake
+    hass.reload_error = RuntimeError("reload boom")
+    res = await prim.upsert_automation(hass, {"automation": _valid("a")})
+    assert res["success"] is False and res["code"] == "reload_failed"
+    assert _file_ids(path) == ["a"]  # the file did change
+    assert SENSOR not in hass.sensor

@@ -11,7 +11,11 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta, timezone
 
-from core.ha_primitives import _json_safe
+import ha_stubs
+
+ha_stubs.install()  # no-op when Home Assistant is installed
+
+from core.ha_primitives import _json_safe  # noqa: E402
 
 
 def test_datetime_becomes_isoformat_string():
