@@ -44,6 +44,7 @@ from .core.ha_primitives import (
     query_history,
     get_camera_image,
 )
+from .core.automation_merge import config_hash
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
@@ -711,6 +712,90 @@ class HGAChatView(HomeAssistantView):
             return web.json_response({"error": str(e)}, status=500)
 
 
+_UPSERT_STATUS = {
+    "conflict": 409,
+    "not_found": 404,
+    "invalid": 422,
+    "write_failed": 500,
+    "reload_failed": 500,
+}
+
+
+def _upsert_response(result: dict[str, Any], ok_status: int) -> web.Response:
+    """Map an ``upsert_automation`` result to an HTTP response."""
+    if result.get("success"):
+        return web.json_response(result["data"], status=ok_status)
+    code = result.get("code") or "write_failed"
+    return web.json_response(
+        {"error": result.get("error", "unknown error"), "code": code},
+        status=_UPSERT_STATUS.get(code, 500),
+    )
+
+
+async def _read_automation_body(
+    request: web.Request,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Return ``(body, automation)``, or None if the body is malformed."""
+    try:
+        body = await request.json()
+    except Exception:
+        return None
+    automation = body.get("automation") if isinstance(body, dict) else None
+    return (body, automation) if isinstance(automation, dict) else None
+
+
+class HGAAutomationCollectionView(HomeAssistantView):
+    """List automations (GET) and create one (POST)."""
+
+    url = "/api/hga/automation"
+    name = "api:hga:automation_collection"
+    requires_auth = False  # gated by _is_privileged
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        """Initialize the view."""
+        self._hass = hass
+
+    async def get(self, request: web.Request) -> web.Response:
+        """List all automations with their concurrency hash."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        try:
+            automations = await _read_automations_file(self._hass)
+        except Exception as e:
+            _LOGGER.exception("Failed to list automations")
+            return web.json_response({"error": str(e), "code": "read_failed"}, status=500)
+        items = []
+        for auto in automations:
+            if not isinstance(auto, dict):
+                continue
+            try:
+                digest = config_hash(auto)
+            except TypeError:
+                # e.g. an unquoted `on:` key beside string keys
+                digest = None
+            items.append({"config": auto, "hash": digest})
+        return web.json_response({"automations": items})
+
+    async def post(self, request: web.Request) -> web.Response:
+        """Create an automation with a server-generated id."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        parsed = await _read_automation_body(request)
+        if parsed is None:
+            return web.json_response(
+                {"error": "body must contain an automation mapping", "code": "invalid"},
+                status=422,
+            )
+        _, automation = parsed
+        automation = {**automation, "id": uuid4().hex}
+        try:
+            result = await upsert_automation(self._hass, {"automation": automation})
+        except Exception as e:
+            _LOGGER.exception("Failed to create automation")
+            return web.json_response({"error": str(e), "code": "write_failed"}, status=500)
+        return _upsert_response(result, 201)
+
+
 class HGAAutomationView(HomeAssistantView):
     """Endpoint to get or delete an automation by ID.
 
@@ -740,6 +825,35 @@ class HGAAutomationView(HomeAssistantView):
         except Exception as e:
             _LOGGER.exception("Failed to get automation %s", automation_id)
             return web.json_response({"error": str(e)}, status=500)
+
+    async def post(self, request: web.Request, automation_id: str) -> web.Response:
+        """Replace an existing automation (optimistic concurrency via if_match)."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        parsed = await _read_automation_body(request)
+        if parsed is None:
+            return web.json_response(
+                {"error": "body must contain an automation mapping", "code": "invalid"},
+                status=422,
+            )
+        body, automation = parsed
+        if_match = body.get("if_match")
+        if if_match is not None and not isinstance(if_match, str):
+            return web.json_response(
+                {"error": "if_match must be a string", "code": "invalid"}, status=422
+            )
+        args: dict[str, Any] = {
+            "automation": {**automation, "id": automation_id},
+            "must_exist": True,
+        }
+        if if_match is not None:
+            args["if_match"] = if_match
+        try:
+            result = await upsert_automation(self._hass, args)
+        except Exception as e:
+            _LOGGER.exception("Failed to update automation %s", automation_id)
+            return web.json_response({"error": str(e), "code": "write_failed"}, status=500)
+        return _upsert_response(result, 200)
 
     async def delete(self, request: web.Request, automation_id: str) -> web.Response:
         """Delete an automation by ID."""
@@ -893,6 +1007,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     _LOGGER.info("Registered timer cleanup endpoint at /api/hga/timer_cleanup")
 
     # Register automation delete endpoint
+    hass.http.register_view(HGAAutomationCollectionView(hass))
     hass.http.register_view(HGAAutomationView(hass))
     _LOGGER.info("Registered automation delete endpoint at /api/hga/automation/{id}")
 
