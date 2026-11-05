@@ -169,9 +169,9 @@ async def read_automations_file(
     Returns {"automations": list, "hashes": {id: config_hash}} on success.
     ``hashes`` covers the entries with a string id (the first one if an id is
     repeated), so a caller can pass the hash of what it read as ``if_match``.
-    The list is encoded the way the tool callback response is, with
-    ``default=str`` like ``config_hash``: an unquoted date in the file reads as
-    text instead of failing the whole call.
+    The entries are returned as parsed, for in-process callers; the tool
+    callback registers ``read_automations_file_for_tool`` instead, which makes
+    them encodable.
     """
     import aiofiles
 
@@ -188,16 +188,42 @@ async def read_automations_file(
                     continue
                 try:
                     hashes[aid] = config_hash(entry)
-                except TypeError:
-                    # e.g. an unquoted `on:` key beside string keys
+                except (TypeError, ValueError):
+                    # e.g. an unquoted `on:` key beside string keys, or a
+                    # self-referencing entry
                     continue
-            automations = json.loads(json.dumps(automations, default=str))
             return _success({"automations": automations, "hashes": hashes})
     except FileNotFoundError:
         return _success({"automations": [], "hashes": {}})
     except Exception as e:
         _LOGGER.exception("Error reading automations file")
         return _error(str(e))
+
+
+def _wire_safe(entry: Any) -> Any:
+    """Return an entry the tool callback's plain ``json.dumps`` can encode.
+
+    Values are encoded with ``default=str`` like ``config_hash`` (an unquoted
+    date reads as the text it was written as). ``default`` does not apply to
+    keys, so an entry with a date key falls back to ``_json_safe``, which turns
+    keys into text too. Either way one odd entry never takes the others down.
+    """
+    try:
+        return json.loads(json.dumps(entry, default=str))
+    except (TypeError, ValueError):
+        return _json_safe(entry)
+
+
+async def read_automations_file_for_tool(
+    hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
+) -> dict[str, Any]:
+    """``read_automations_file`` for the tool callback: same result, but every
+    entry is encodable (dates read as text). Hashes are of the raw entries."""
+    result = await read_automations_file(hass, tool_args, ha_token)
+    if result.get("success"):
+        data = result["data"]
+        data["automations"] = [_wire_safe(a) for a in data["automations"]]
+    return result
 
 
 # ---------------------------------------------------------------------------

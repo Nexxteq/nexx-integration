@@ -136,8 +136,10 @@ async def test_a_date_deep_inside_an_entry_is_listed_as_text(house):
 
 
 @pytest.mark.asyncio
-async def test_the_listed_hash_is_the_one_an_update_compares(house):
-    # Encoded like config_hash, so the hash of the entry on disk is what's listed.
+async def test_the_listed_hash_is_the_hash_of_the_entry_as_on_disk(house):
+    # Hashed from the parsed entry (a real date), not from the encoded text.
+    # That this hash is the one upsert_automation accepts as if_match is tested
+    # in test_write_and_reload_automations.py.
     hass, path = house
     path.write_text("- id: com_data\n  description: 2026-11-04\n")
     entry = yaml.safe_load(path.read_text())[0]
@@ -201,7 +203,9 @@ async def test_get_by_id_still_finds_an_entry(house):
 
 @pytest.mark.asyncio
 async def test_get_by_id_encodes_a_date_value(house):
-    # was a 500, so PUT and check on the entry gave 502 through the API
+    # was a 500, so PUT and check on the entry gave 502 through the API. The
+    # shared reader hands the view a real date, so this exercises the view's
+    # own encoding (default=str), not the tool callback's.
     hass, path = house
     path.write_text("- id: d\n  alias: Com data\n  description: 2026-11-04\n  at: 2026-11-04 10:30:00\n")
     res = await root.HGAAutomationView(hass).get({}, "d")
@@ -209,3 +213,16 @@ async def test_get_by_id_encodes_a_date_value(house):
     body = json.loads(res.text)
     assert body["description"] == "2026-11-04"
     assert body["at"] == "2026-11-04 10:30:00"
+
+
+@pytest.mark.asyncio
+async def test_get_by_id_of_a_healthy_entry_survives_a_date_key_elsewhere(house):
+    # default=str doesn't apply to keys; the reader must not fail on them
+    hass, path = house
+    path.write_text(
+        "- id: odd\n  variables:\n    2026-11-04: x\n" + ENTRY
+    )
+    res = await root.HGAAutomationView(hass).get({}, "a")
+    assert res.status == 200
+    assert json.loads(res.text)["alias"] == "Normal"
+    assert [a["id"] for a in await root._read_automations_file(hass)] == ["odd", "a"]

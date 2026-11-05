@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import types
+from datetime import date
 
 import pytest
 
@@ -14,7 +15,10 @@ import ha_stubs
 ha_stubs.install()  # only does anything when Home Assistant is not installed
 
 from core.automation_merge import config_hash  # noqa: E402
-from core.ha_primitives import read_automations_file  # noqa: E402
+from core.ha_primitives import (  # noqa: E402
+    read_automations_file,
+    read_automations_file_for_tool,
+)
 
 
 def _hass(tmp_path):
@@ -53,15 +57,49 @@ async def test_the_first_of_two_entries_with_one_id_is_hashed(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_an_entry_with_a_date_is_hashed_and_the_result_encodes(tmp_path):
+async def test_the_shared_reader_keeps_the_entries_as_parsed(tmp_path):
+    # in-process callers (by-id, cleanup of timers) see real values
     res = await _read(tmp_path, "- id: d\n  description: 2026-11-04\n")
+    assert res["data"]["automations"][0]["description"] == date(2026, 11, 4)
+    assert res["data"]["hashes"]["d"] == config_hash(
+        {"id": "d", "description": date(2026, 11, 4)}
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_tool_reader_encodes_a_date_and_keeps_the_hash(tmp_path):
+    (tmp_path / "automations.yaml").write_text("- id: d\n  description: 2026-11-04\n")
+    res = await read_automations_file_for_tool(_hass(tmp_path), {})
     # the tool callback view encodes with plain json.dumps
     wire = json.loads(json.dumps(res))
-    entry = wire["data"]["automations"][0]
-    assert entry["description"] == "2026-11-04"
+    assert wire["data"]["automations"][0]["description"] == "2026-11-04"
     assert wire["data"]["hashes"]["d"] == config_hash(
-        {"id": "d", "description": __import__("datetime").date(2026, 11, 4)}
+        {"id": "d", "description": date(2026, 11, 4)}
     )
+
+
+@pytest.mark.asyncio
+async def test_a_date_key_in_one_entry_takes_down_neither_reader(tmp_path):
+    (tmp_path / "automations.yaml").write_text(
+        "- id: odd\n  variables:\n    2026-11-04: x\n- id: ok\n  alias: Fine\n"
+    )
+    raw = await read_automations_file(_hass(tmp_path), {})
+    assert [a["id"] for a in raw["data"]["automations"]] == ["odd", "ok"]
+    assert "ok" in raw["data"]["hashes"] and "odd" not in raw["data"]["hashes"]
+    res = await read_automations_file_for_tool(_hass(tmp_path), {})
+    wire = json.loads(json.dumps(res))  # must encode
+    assert [a["id"] for a in wire["data"]["automations"]] == ["odd", "ok"]
+    assert wire["data"]["automations"][0]["variables"] == {"2026-11-04": "x"}
+
+
+@pytest.mark.asyncio
+async def test_a_self_referencing_entry_takes_down_neither_reader(tmp_path):
+    (tmp_path / "automations.yaml").write_text(
+        "- &me\n  id: loop\n  self: *me\n- id: ok\n  alias: Fine\n"
+    )
+    raw = await read_automations_file(_hass(tmp_path), {})
+    assert raw["success"] is True
+    assert list(raw["data"]["hashes"]) == ["ok"]
 
 
 @pytest.mark.asyncio

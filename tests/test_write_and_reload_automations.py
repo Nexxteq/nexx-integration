@@ -508,3 +508,31 @@ async def test_a_nan_in_a_hand_written_entry_is_kept(fake):
     res = await prim.upsert_automation(hass, {"automation": _valid("a")})
     assert res["success"] is True, res
     assert "x: .nan" in path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_hash_from_the_read_is_accepted_as_if_match_until_the_entry_changes(fake):
+    # The add-on writes with the hash it got from the read: it must be the one
+    # upsert compares, including for an entry holding a real date.
+    from core.ha_primitives import read_automations_file
+
+    hass, path = fake
+    path.write_text(
+        "- id: d\n  alias: Com data\n  description: 2026-11-04\n"
+        "  triggers:\n  - trigger: time\n    at: '10:00:00'\n"
+        "  actions:\n  - delay: '00:00:01'\n"
+    )
+    read = (await read_automations_file(hass, {}))["data"]
+    entry = dict(read["automations"][0], alias="Mudado")
+
+    res = await prim.upsert_automation(
+        hass, {"automation": entry, "if_match": read["hashes"]["d"]})
+    assert res["success"] is True, res
+    assert yaml.safe_load(path.read_text())[0]["alias"] == "Mudado"
+
+    # the same, stale, hash now conflicts
+    res = await prim.upsert_automation(
+        hass, {"automation": dict(entry, alias="Outra vez"),
+               "if_match": read["hashes"]["d"]})
+    assert res["success"] is False and res["code"] == "conflict"
+    assert yaml.safe_load(path.read_text())[0]["alias"] == "Mudado"

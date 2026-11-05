@@ -38,6 +38,7 @@ from .core.ha_primitives import (
     call_service,
     get_states,
     read_automations_file,
+    read_automations_file_for_tool,
     read_automations_strict,
     write_and_reload_automations,
     delete_automation_entry,
@@ -427,7 +428,7 @@ class HGAToolCallbackView(HomeAssistantView):
             PRIMITIVES = {
                 "_call_service": call_service,
                 "_get_states": get_states,
-                "_read_automations_file": read_automations_file,
+                "_read_automations_file": read_automations_file_for_tool,
                 "_write_and_reload_automations": write_and_reload_automations,
                 "_delete_automation_entry": delete_automation_entry,
                 "_upsert_automation": upsert_automation,
