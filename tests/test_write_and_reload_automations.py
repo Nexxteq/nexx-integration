@@ -72,6 +72,7 @@ async def test_legacy_path_unchanged(hass, tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 import asyncio
+import threading
 import types
 
 import yaml
@@ -217,6 +218,36 @@ async def test_upsert_sets_sensor(fake):
     assert hass.sensor[SENSOR][1]["reason"] == "created"
     await prim.upsert_automation(hass, {"automation": _valid("a", "v2")})
     assert hass.sensor[SENSOR][1]["reason"] == "updated"
+
+
+@pytest.mark.asyncio
+async def test_upsert_checks_and_dumps_off_the_event_loop_still_under_the_lock(fake, monkeypatch):
+    # Both take hundreds of ms on a big file, which would stall all of HA.
+    hass, *_ = fake
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.current_thread()
+
+    async def in_a_thread(fn, *args):
+        return await loop.run_in_executor(None, fn, *args)
+
+    hass.async_add_executor_job = in_a_thread
+    calls = []
+
+    def watched(real, name):
+        def run(*args, **kwargs):
+            calls.append((name, threading.current_thread() is loop_thread, prim._AUTOMATIONS_LOCK.locked()))
+            return real(*args, **kwargs)
+        return run
+
+    monkeypatch.setattr(prim, "check_merge_integrity", watched(prim.check_merge_integrity, "check"))
+    monkeypatch.setattr(prim.yaml, "dump", watched(prim.yaml.dump, "dump"))
+
+    res = await prim.upsert_automation(hass, {"automation": _valid("a")})
+
+    assert res["success"] is True
+    assert {name for name, _, _ in calls} == {"check", "dump"}
+    assert [c for c in calls if c[1]] == [], "ran on the event loop"
+    assert [c for c in calls if not c[2]] == [], "ran outside the lock"
 
 
 @pytest.mark.asyncio

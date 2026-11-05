@@ -14,6 +14,7 @@ import base64
 import json
 import logging
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -514,16 +515,21 @@ async def upsert_automation(
         except Exception as err:
             return _error(f"invalid automation: {err}", "invalid")
 
-        # 4. Merge, structural check, atomic write.
+        # 4. Merge, structural check, atomic write. The check and the dump take
+        # hundreds of ms on a big file, so they leave HA's event loop too.
         final = upsert_entry(existing, automation)
-        integrity_error = check_merge_integrity(final, existing, [automation])
+        integrity_error = await hass.async_add_executor_job(
+            check_merge_integrity, final, existing, [automation]
+        )
         if integrity_error is not None:
             return _error(
                 f"Refusing to write automations.yaml: {integrity_error}",
                 "write_failed",
             )
         try:
-            content = yaml.dump(final, allow_unicode=True, sort_keys=False)
+            content = await hass.async_add_executor_job(
+                partial(yaml.dump, final, allow_unicode=True, sort_keys=False)
+            )
             await hass.async_add_executor_job(
                 atomic_write_text, automations_path, content
             )
