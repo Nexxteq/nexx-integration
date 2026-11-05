@@ -201,10 +201,10 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `/api/hga/voice/session` | POST | Yes | `HGAVoiceSessionView` | Creates LiveKit voice session. Returns JWT, room name, LiveKit URL. |
 | `/api/hga/automation` | GET | Privileged | `HGAAutomationCollectionView` | All entries of automations.yaml with their hashes, for the Nexx API. |
 | `/api/hga/automation` | POST | Privileged | `HGAAutomationCollectionView` | Creates an automation. Generates the id (`uuid4().hex`). Returns `{id, entity_id, hash}`, or `{error, code}`. |
-| `/api/hga/automation/{automation_id}` | GET | No | `HGAAutomationView` | Returns one raw entry. |
+| `/api/hga/automation/{automation_id}` | GET | Yes | `HGAAutomationView` | Returns one raw entry. Any logged-in user: the app reads it with the person's own token. |
 | `/api/hga/automation/{automation_id}` | POST | Privileged | `HGAAutomationView` | Replaces an existing automation, with `if_match` (409, code `conflict`, if it changed meanwhile). POST because the Supervisor proxies only GET, POST and DELETE to `/core/api`. |
-| `/api/hga/automation/{automation_id}` | DELETE | No | `HGAAutomationView` | Deletes automation by ID from automations.yaml. |
-| `/api/hga/timer_cleanup` | POST | No | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
+| `/api/hga/automation/{automation_id}` | DELETE | Privileged | `HGAAutomationView` | Deletes automation by ID from automations.yaml. |
+| `/api/hga/timer_cleanup` | POST | Privileged | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
 
 ---
 

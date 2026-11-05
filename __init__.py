@@ -806,12 +806,16 @@ class HGAAutomationView(HomeAssistantView):
     """Endpoint to get or delete an automation by ID.
 
     GET: Returns automation config (alias, description, triggers, etc.)
-    DELETE: Removes automation from automations.yaml
+    DELETE: Removes automation from automations.yaml (admin only)
+
+    requires_auth is True: HA answers 401 to a request without a valid token, and
+    counts it as a failed login. GET is open to any logged-in user (the app reads
+    it with the person's own token); DELETE adds the admin gate.
     """
 
     url = "/api/hga/automation/{automation_id}"
     name = "api:hga:automation"
-    requires_auth = False
+    requires_auth = True
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
@@ -865,6 +869,8 @@ class HGAAutomationView(HomeAssistantView):
 
     async def delete(self, request: web.Request, automation_id: str) -> web.Response:
         """Delete an automation by ID."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
         if not automation_id:
             return web.json_response({"error": "automation_id is required"}, status=400)
 
@@ -898,7 +904,7 @@ class HGATimerCleanupView(HomeAssistantView):
 
     url = "/api/hga/timer_cleanup"
     name = "api:hga:timer_cleanup"
-    requires_auth = False  # Internal network only (add-on)
+    requires_auth = True  # HA answers 401; the admin gate is in post()
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
@@ -906,6 +912,8 @@ class HGATimerCleanupView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Clean up orphaned timer automations."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
         try:
             result = await _cleanup_orphaned_timer_automations(self._hass)
             _LOGGER.info("Timer cleanup result: %s", result)
