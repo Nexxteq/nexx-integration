@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -165,7 +166,12 @@ async def read_automations_file(
 ) -> dict[str, Any]:
     """Read and parse the automations.yaml file.
 
-    Returns {"automations": list} on success.
+    Returns {"automations": list, "hashes": {id: config_hash}} on success.
+    ``hashes`` covers the entries with a string id (the first one if an id is
+    repeated), so a caller can pass the hash of what it read as ``if_match``.
+    The list is encoded the way the tool callback response is, with
+    ``default=str`` like ``config_hash``: an unquoted date in the file reads as
+    text instead of failing the whole call.
     """
     import aiofiles
 
@@ -175,9 +181,20 @@ async def read_automations_file(
             content = await f.read()
             automations = yaml.safe_load(content)
             automations = automations if isinstance(automations, list) else []
-            return _success({"automations": automations})
+            hashes: dict[str, str] = {}
+            for entry in automations:
+                aid = entry.get("id") if isinstance(entry, dict) else None
+                if not aid or not isinstance(aid, str) or aid in hashes:
+                    continue
+                try:
+                    hashes[aid] = config_hash(entry)
+                except TypeError:
+                    # e.g. an unquoted `on:` key beside string keys
+                    continue
+            automations = json.loads(json.dumps(automations, default=str))
+            return _success({"automations": automations, "hashes": hashes})
     except FileNotFoundError:
-        return _success({"automations": []})
+        return _success({"automations": [], "hashes": {}})
     except Exception as e:
         _LOGGER.exception("Error reading automations file")
         return _error(str(e))

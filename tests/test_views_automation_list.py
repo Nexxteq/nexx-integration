@@ -197,3 +197,15 @@ async def test_get_by_id_still_finds_an_entry(house):
     res = await root.HGAAutomationView(hass).get({}, "a")
     assert res.status == 200
     assert json.loads(res.text)["alias"] == "Normal"
+
+
+@pytest.mark.asyncio
+async def test_get_by_id_encodes_a_date_value(house):
+    # was a 500, so PUT and check on the entry gave 502 through the API
+    hass, path = house
+    path.write_text("- id: d\n  alias: Com data\n  description: 2026-11-04\n  at: 2026-11-04 10:30:00\n")
+    res = await root.HGAAutomationView(hass).get({}, "d")
+    assert res.status == 200
+    body = json.loads(res.text)
+    assert body["description"] == "2026-11-04"
+    assert body["at"] == "2026-11-04 10:30:00"

@@ -825,7 +825,9 @@ class HGAAutomationView(HomeAssistantView):
             automations = await _read_automations_file(self._hass)
             for auto in automations:
                 if auto.get("id") == automation_id:
-                    return web.json_response(auto)
+                    # default=str like the list route: hand-written YAML can
+                    # hold real dates, which json.dumps refuses.
+                    return web.json_response(text=json.dumps(auto, default=str))
             return web.json_response({"error": "Automation not found"}, status=404)
         except Exception as e:
             _LOGGER.exception("Failed to get automation %s", automation_id)
