@@ -6,6 +6,7 @@ module that really imports.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -17,6 +18,10 @@ _STUBS: dict[str, dict] = {
     "homeassistant": {},
     "homeassistant.components": {},
     "homeassistant.components.camera": {},
+    "homeassistant.components.conversation": {"DOMAIN": "conversation"},
+    "homeassistant.components.http": {
+        "HomeAssistantView": type("HomeAssistantView", (), {})},
+    "homeassistant.config_entries": {"ConfigEntry": type("ConfigEntry", (), {})},
     "homeassistant.components.automation": {},
     "homeassistant.components.automation.config": {
         "_async_validate_config_item": None,  # tests patch this
@@ -28,13 +33,17 @@ _STUBS: dict[str, dict] = {
     "homeassistant.const": {
         "ATTR_FRIENDLY_NAME": "friendly_name",
         "SERVICE_RELOAD": "reload",
+        "Platform": types.SimpleNamespace(CONVERSATION="conversation"),
     },
     "homeassistant.core": {"HomeAssistant": type("HomeAssistant", (), {}),
-                           "State": type("State", (), {})},
+                           "State": type("State", (), {}),
+                           "Event": type("Event", (), {}),
+                           "callback": lambda fn: fn},
     "homeassistant.exceptions": {
         "HomeAssistantError": type("HomeAssistantError", (Exception,), {})},
     "homeassistant.helpers": {},
     "homeassistant.helpers.entity_registry": {"async_get": None},
+    "homeassistant.helpers.llm": {},
     "homeassistant.helpers.recorder": {"get_instance": None,
                                        "session_scope": None},
     "homeassistant.util": {},
@@ -73,3 +82,57 @@ def install() -> bool:
         core.__path__ = [str(REPO / "core")]
         sys.modules["core"] = core
     return True
+
+
+class _AioFile:
+    """The part of an aiofiles file the integration reads with."""
+
+    def __init__(self, path, encoding=None):
+        self._path, self._encoding = path, encoding
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def read(self):
+        with open(self._path, encoding=self._encoding) as handle:
+            return handle.read()
+
+
+def load_root_package():
+    """Import the integration's root ``__init__.py``, for testing its views.
+
+    Under a private name, so it can't collide with the bare ``core`` above. The
+    parts the views don't touch (voice, native intent, exposure, floors, tool
+    schemas) are empty stand-ins, because they need libraries this venv lacks.
+    """
+    name = "nexx_integration_under_test"
+    if name in sys.modules:
+        return sys.modules[name]
+    install()
+    if not _importable("aiofiles"):
+        sys.modules["aiofiles"] = types.SimpleNamespace(open=_AioFile)
+    stand_ins = {
+        "core.voice_session": {"HGAVoiceSessionView": None},
+        "native_intent": {"try_native_intent": None},
+        "label_exposure": {"setup_label_exposure": None},
+        "floor_context": {"enrich_api_prompt": None},
+        "tool_schema": {"is_json_serializable": None, "schema_to_openapi": None},
+    }
+    for sub, attrs in stand_ins.items():
+        mod = types.ModuleType(f"{name}.{sub}")
+        vars(mod).update(attrs)
+        sys.modules[mod.__name__] = mod
+    # The real core/__init__.py is fine here too, but needs nothing the views use.
+    core = types.ModuleType(f"{name}.core")
+    core.__path__ = [str(REPO / "core")]
+    sys.modules[core.__name__] = core
+    spec = importlib.util.spec_from_file_location(
+        name, REPO / "__init__.py", submodule_search_locations=[str(REPO)]
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module

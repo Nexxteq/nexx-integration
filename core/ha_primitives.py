@@ -213,10 +213,19 @@ def _read_automations_sync(path: Path) -> list[dict[str, Any]]:
     return data
 
 
-async def _read_automations_for_write(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Read the current file from disk. Call only while holding the lock."""
+async def read_automations_strict(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Read the current file, raising if it can't be understood.
+
+    For callers that must tell an empty house from an unreadable file. Needs no
+    lock to read: writers replace the file atomically.
+    """
     path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
     return await hass.async_add_executor_job(_read_automations_sync, path)
+
+
+async def _read_automations_for_write(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Read the current file from disk. Call only while holding the lock."""
+    return await read_automations_strict(hass)
 
 
 # ---------------------------------------------------------------------------

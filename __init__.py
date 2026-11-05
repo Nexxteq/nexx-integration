@@ -7,6 +7,7 @@ for AI processing. All LLM logic runs in the add-on.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -37,6 +38,7 @@ from .core.ha_primitives import (
     call_service,
     get_states,
     read_automations_file,
+    read_automations_strict,
     write_and_reload_automations,
     delete_automation_entry,
     upsert_automation,
@@ -760,21 +762,24 @@ class HGAAutomationCollectionView(HomeAssistantView):
         if not _is_privileged(request):
             return web.json_response({"error": "forbidden"}, status=403)
         try:
-            automations = await _read_automations_file(self._hass)
+            automations = await read_automations_strict(self._hass)
+            items = []
+            for auto in automations:
+                if not isinstance(auto, dict):
+                    continue
+                try:
+                    digest = config_hash(auto)
+                except TypeError:
+                    # e.g. an unquoted `on:` key beside string keys
+                    digest = None
+                items.append({"config": auto, "hash": digest})
+            # default=str like config_hash: hand-written YAML can hold real dates.
+            # allow_nan=False: NaN would give a body no JSON parser accepts.
+            text = json.dumps({"automations": items}, default=str, allow_nan=False)
         except Exception as e:
             _LOGGER.exception("Failed to list automations")
             return web.json_response({"error": str(e), "code": "read_failed"}, status=500)
-        items = []
-        for auto in automations:
-            if not isinstance(auto, dict):
-                continue
-            try:
-                digest = config_hash(auto)
-            except TypeError:
-                # e.g. an unquoted `on:` key beside string keys
-                digest = None
-            items.append({"config": auto, "hash": digest})
-        return web.json_response({"automations": items})
+        return web.json_response(text=text)
 
     async def post(self, request: web.Request) -> web.Response:
         """Create an automation with a server-generated id."""
