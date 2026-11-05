@@ -293,3 +293,218 @@ async def test_upsert_reload_failure_returns_reload_failed(fake):
     assert res["success"] is False and res["code"] == "reload_failed"
     assert _file_ids(path) == ["a"]  # the file did change
     assert SENSOR not in hass.sensor
+
+
+# ---------------------------------------------------------------------------
+# A file with hand-written entries: one odd entry must not block the house,
+# and must come back unchanged from every kind of write.
+# ---------------------------------------------------------------------------
+
+HAND_WRITTEN = """\
+- alias: Sem id
+  triggers:
+  - trigger: time
+    at: '08:00:00'
+  actions:
+  - delay: '00:00:01'
+- id: 1234
+  alias: Id numerico
+  description: 2026-11-04
+  triggers:
+  - trigger: time
+    at: '08:00:00'
+  actions:
+  - delay: '00:00:01'
+"""
+
+
+def _without_string_id(path):
+    return [a for a in yaml.safe_load(path.read_text())
+            if not isinstance(a.get("id"), str)]
+
+
+def _hand_written():
+    return yaml.safe_load(HAND_WRITTEN)
+
+
+@pytest.mark.asyncio
+async def test_create_in_a_file_with_hand_written_entries(fake):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN)
+    res = await prim.upsert_automation(hass, {"automation": _valid("new")})
+    assert res["success"] is True, res
+    assert _without_string_id(path) == _hand_written()
+    assert [a.get("id") for a in yaml.safe_load(path.read_text())] == [None, 1234, "new"]
+
+
+@pytest.mark.asyncio
+async def test_update_in_a_file_with_hand_written_entries(fake):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN + yaml.dump([_valid("a")], sort_keys=False))
+    res = await prim.upsert_automation(hass, {
+        "automation": _valid("a", "v2"),
+        "if_match": config_hash(_valid("a")),
+        "must_exist": True,
+    })
+    assert res["success"] is True, res
+    assert _without_string_id(path) == _hand_written()
+    assert yaml.safe_load(path.read_text())[2]["alias"] == "v2"
+
+
+@pytest.mark.asyncio
+async def test_delete_in_a_file_with_hand_written_entries(fake):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN + yaml.dump([_valid("a")], sort_keys=False))
+    res = await prim.delete_automation_entry(hass, {"automation_id": "a"})
+    assert res["success"] is True, res
+    assert yaml.safe_load(path.read_text()) == _hand_written()
+
+
+@pytest.mark.asyncio
+async def test_assistant_add_in_a_file_with_hand_written_entries(fake):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN)
+    # The add-on sends the list it read plus the new entries, and names the new ids.
+    res = await prim.write_and_reload_automations(hass, {
+        "automations": _hand_written() + [_valid("new")],
+        "new_ids": ["new"],
+    })
+    assert res["success"] is True, res
+    assert res["data"]["created"] == ["new"]
+    assert _without_string_id(path) == _hand_written()
+
+
+@pytest.mark.asyncio
+async def test_assistant_add_with_a_list_as_an_id_in_the_file(fake):
+    hass, path = fake
+    odd = [{"id": [1, 2], "alias": "Lista", "triggers": [], "actions": []}]
+    path.write_text(yaml.dump(odd))
+    res = await prim.write_and_reload_automations(hass, {
+        "automations": odd + [_valid("new")],
+        "new_ids": ["new"],
+    })
+    assert res["success"] is True, res
+    assert yaml.safe_load(path.read_text())[0] == odd[0]
+
+
+@pytest.mark.asyncio
+async def test_update_aimed_at_the_text_of_an_integer_id_is_not_found(fake):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN)
+    res = await prim.upsert_automation(
+        hass, {"automation": _valid("1234"), "must_exist": True})
+    assert res["success"] is False and res["code"] == "not_found"
+    assert path.read_text() == HAND_WRITTEN
+    assert hass.calls == []
+
+
+@pytest.mark.asyncio
+async def test_write_of_the_text_of_an_integer_id_is_refused(fake):
+    # Without must_exist this would add a twin beside the integer entry.
+    hass, path = fake
+    path.write_text(HAND_WRITTEN)
+    res = await prim.upsert_automation(hass, {"automation": _valid("1234")})
+    assert res["success"] is False and res["code"] == "write_failed"
+    assert "duplicate" in res["error"]
+    assert path.read_text() == HAND_WRITTEN
+    assert hass.calls == []
+
+
+@pytest.mark.asyncio
+async def test_delete_aimed_at_the_text_of_an_integer_id_finds_nothing(fake):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN)
+    res = await prim.delete_automation_entry(hass, {"automation_id": "1234"})
+    assert res["success"] is False
+    assert path.read_text() == HAND_WRITTEN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [None, 1234, "", ["a"]])
+async def test_upsert_still_needs_a_string_id_on_what_it_writes(fake, bad):
+    hass, path = fake
+    path.write_text(HAND_WRITTEN)
+    res = await prim.upsert_automation(hass, {"automation": _valid(bad)})
+    assert res["success"] is False and res["code"] == "invalid"
+    assert path.read_text() == HAND_WRITTEN
+
+
+@pytest.mark.asyncio
+async def test_assistant_add_refuses_a_non_string_new_id(fake):
+    hass, path = fake
+    path.write_text(yaml.dump([_valid("a")]))
+    before = path.read_text()
+    res = await prim.write_and_reload_automations(hass, {
+        "automations": [_valid("a"), _valid(99)],
+        "new_ids": [99],
+    })
+    assert res["success"] is False and "string id" in res["error"]
+    assert path.read_text() == before
+    assert hass.calls == []
+
+
+@pytest.mark.asyncio
+async def test_assistant_add_refuses_a_new_duplicate(fake):
+    hass, path = fake
+    path.write_text(yaml.dump([_valid("a")]))
+    before = path.read_text()
+    res = await prim.write_and_reload_automations(hass, {
+        "automations": [_valid("a", "second")],
+        "new_ids": ["a"],
+    })
+    assert res["success"] is False and "duplicate" in res["error"]
+    assert path.read_text() == before
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_already_in_the_file_does_not_block_a_create(fake):
+    hass, path = fake
+    twins = [_valid("a", "first"), _valid("a", "second")]
+    path.write_text(yaml.dump(twins, sort_keys=False))
+    res = await prim.upsert_automation(hass, {"automation": _valid("new")})
+    assert res["success"] is True, res
+    assert yaml.safe_load(path.read_text())[:2] == twins
+
+
+@pytest.mark.asyncio
+async def test_updating_a_duplicate_changes_the_first_and_keeps_the_second(fake):
+    hass, path = fake
+    twins = [_valid("a", "first"), _valid("a", "second")]
+    path.write_text(yaml.dump(twins, sort_keys=False))
+    res = await prim.upsert_automation(hass, {"automation": _valid("a", "new")})
+    assert res["success"] is True, res
+    assert [a["alias"] for a in yaml.safe_load(path.read_text())] == ["new", "second"]
+
+
+@pytest.mark.asyncio
+async def test_a_non_mapping_entry_in_the_file_still_refuses_the_write(fake):
+    hass, path = fake
+    path.write_text("- just text\n")
+    res = await prim.upsert_automation(hass, {"automation": _valid("a")})
+    assert res["success"] is False and res["code"] == "write_failed"
+    assert path.read_text() == "- just text\n"
+    assert hass.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_round_trip_still_refuses_the_write(fake):
+    # !!pairs loads as tuples, which dump with a Python tag safe_load can't read.
+    hass, path = fake
+    text = "- alias: Sem id\n  x: !!pairs [a: 1]\n"
+    path.write_text(text)
+    res = await prim.upsert_automation(hass, {"automation": _valid("a")})
+    assert res["success"] is False and res["code"] == "write_failed"
+    assert "serialize" in res["error"]
+    assert path.read_text() == text
+    assert hass.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_nan_in_a_hand_written_entry_is_kept(fake):
+    # PyYAML loads every .nan as one shared object, so it does compare equal after a
+    # round trip. Nothing is lost, so this must not block.
+    hass, path = fake
+    path.write_text("- alias: Sem id\n  x: .nan\n")
+    res = await prim.upsert_automation(hass, {"automation": _valid("a")})
+    assert res["success"] is True, res
+    assert "x: .nan" in path.read_text()

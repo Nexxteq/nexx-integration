@@ -283,9 +283,8 @@ async def write_and_reload_automations(
     # The caller's list is only a source of the *new* automations: the existing
     # ones are re-read from disk under the lock, so a write that landed after
     # the caller read the file is never lost.
-    new_id_set = set(new_ids)
     new = [a for a in automations
-           if isinstance(a, dict) and a.get("id") in new_id_set]
+           if isinstance(a, dict) and a.get("id") in new_ids]
 
     created: list[str] = []
     failed: list[dict[str, Any]] = []
@@ -321,7 +320,7 @@ async def write_and_reload_automations(
 
         final = existing + valid_new
 
-        integrity_error = check_merge_integrity(final, existing)
+        integrity_error = check_merge_integrity(final, existing, valid_new)
         if integrity_error is not None:
             return _error(f"Refusing to write automations.yaml: {integrity_error}")
 
@@ -465,7 +464,7 @@ async def upsert_automation(
 
         # 4. Merge, structural check, atomic write.
         final = upsert_entry(existing, automation)
-        integrity_error = check_merge_integrity(final, existing)
+        integrity_error = check_merge_integrity(final, existing, [automation])
         if integrity_error is not None:
             return _error(
                 f"Refusing to write automations.yaml: {integrity_error}",

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -49,36 +50,81 @@ def upsert_entry(
     return out
 
 
+def _string_id(entry: Any) -> str | None:
+    """Return the entry's id if it is a non-empty string, else ``None``."""
+    aid = entry.get("id") if isinstance(entry, dict) else None
+    return aid if aid and isinstance(aid, str) else None
+
+
+def _content(entry: Any) -> str:
+    """Return an entry's exact content as text, ignoring key order.
+
+    YAML, because it tells ``1``, ``1.0``, ``True`` and ``"1"`` apart, and, unlike
+    ``config_hash``, handles the mixed keys an unquoted ``on:`` produces.
+    """
+    return yaml.dump(entry, allow_unicode=True, sort_keys=True)
+
+
 def check_merge_integrity(
-    final: Any, existing: list[dict[str, Any]]
+    final: Any, existing: list[Any], written: list[Any]
 ) -> str | None:
     """Return an error string if ``final`` is not safe to write, else ``None``.
 
     Checks the *structure* of the merged document (not the HA-schema validity of
-    each automation): it must be a list of mappings, every entry must have a
-    unique non-empty string ``id``, no pre-existing automation may be dropped,
-    and the document must survive a YAML dump->load round-trip unchanged.
+    each automation). ``written`` holds the entries this write adds or replaces.
+
+    - ``final`` must be a list of mappings, and survive a YAML dump->load
+      round-trip unchanged.
+    - Every written entry must have a non-empty string ``id`` and be in ``final``.
+    - Every other entry of ``existing`` must be in ``final`` with the same content,
+      with or without an id, so hand-written entries can't be lost unnoticed. The
+      only exception is one entry per written id, which the write replaces.
+    - ``final`` may hold nothing else.
+    - No new duplicate id. One already in the file is left alone. A string id equal
+      to an existing non-string id (``"1234"`` beside ``1234``) counts as one.
     """
     if not isinstance(final, list):
         return "merged result is not a list"
+    if any(not isinstance(entry, dict) for entry in final):
+        return "merged result contains a non-mapping entry"
 
-    ids: list[str] = []
-    for entry in final:
-        if not isinstance(entry, dict):
-            return "merged result contains a non-mapping entry"
-        aid = entry.get("id")
-        if not aid or not isinstance(aid, str):
-            return "an automation is missing a string id"
-        ids.append(aid)
+    written_ids = [_string_id(entry) for entry in written]
+    if None in written_ids:
+        return "the automation being written is missing a string id"
 
-    if len(ids) != len(set(ids)):
+    existing_ids = Counter(_string_id(entry) for entry in existing)
+    non_string_ids = {
+        str(entry["id"])
+        for entry in existing
+        if isinstance(entry, dict)
+        and entry.get("id") is not None
+        and not isinstance(entry["id"], str)
+    }
+    for aid, count in Counter(_string_id(entry) for entry in final).items():
+        if aid is not None and count > max(1, existing_ids[aid]):
+            return "duplicate automation id in merged result"
+    if non_string_ids.intersection(written_ids):
         return "duplicate automation id in merged result"
 
-    existing_ids = {
-        e.get("id") for e in existing if isinstance(e, dict) and e.get("id")
-    }
-    if not existing_ids.issubset(set(ids)):
-        return "a pre-existing automation would be dropped"
+    unexplained = [_content(entry) for entry in final]
+    for entry in written:
+        content = _content(entry)
+        if content not in unexplained:
+            return "the automation being written is not in the merged result"
+        unexplained.remove(content)
+
+    replaceable = Counter(written_ids)
+    for entry in existing:
+        content = _content(entry)
+        aid = _string_id(entry)
+        if content in unexplained:
+            unexplained.remove(content)
+        elif replaceable[aid] > 0:
+            replaceable[aid] -= 1
+        else:
+            return "a pre-existing automation would be dropped or changed"
+    if unexplained:
+        return "merged result has an entry nobody wrote"
 
     try:
         reloaded = yaml.safe_load(
