@@ -50,6 +50,32 @@ class AddonClient:
             _LOGGER.warning("Add-on health check failed: %s", e)
         return False
 
+    async def chat_available(self) -> bool | None:
+        """Whether the add-on can answer chat messages; None if unknown.
+
+        Uses /api/health's chat_available, or models_initialized for an older
+        add-on that doesn't send it. Only real booleans count. Short timeout
+        of its own: the client's default is 120 s and the app is waiting on
+        this.
+        """
+        try:
+            session = await self._get_session()
+            async with session.get(
+                f"{self._base_url}/api/health",
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+            if not isinstance(data, dict):
+                return None
+            key = "chat_available" if "chat_available" in data else "models_initialized"
+            if isinstance(data.get(key), bool):
+                return data[key]
+        except Exception as e:
+            _LOGGER.warning("Add-on chat availability check failed: %s", e)
+        return None
+
     async def conversation(
         self,
         text: str,
