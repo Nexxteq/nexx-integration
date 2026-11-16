@@ -49,7 +49,7 @@ nexxteq-integration/
     ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, analyze_image; upsert_memory is dead)
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
     ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
-    ├── ha_primitives.py      # 9 HA primitive operations (call_service, get_states, read/write/upsert automations, etc.)
+    ├── ha_primitives.py      # HA primitive operations (call_service, process_intent, get_states, read/write/upsert automations, etc.)
     ├── runtime.py            # HGAData dataclass. Per-conversation LLM API registry
     └── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
 ```
@@ -68,6 +68,8 @@ Flutter app
       → Add-on uses pushed tools from request (or fetches from GET /api/hga/tools)
       → Add-on calls tools via POST /api/hga/tool_callback/{conversation_id}
         → Integration routes: HA primitive OR HA LLM API async_call_tool
+          (chat/voice build the LLM context from the authenticated user's Context;
+           _call_service and _process_intent run with that conversation's Context)
       → Add-on returns AI response text
     → Integration unregisters LLM API
   ← JSON { response, conversation_id }
@@ -97,14 +99,15 @@ Add-on POST /api/hga/tool_callback/{conversation_id}
      ha_token is looked up server-side from the session store, never trusted from the body)
 
 HA Primitives (thin operations, no business logic):
-  - _call_service            → hass.services.async_call (any HA service)
+  - _call_service            → hass.services.async_call (any HA service), as the conversation's user
+  - _process_intent          → conversation.async_converse with HA's built-in agent, as the conversation's user
   - _get_states              → hass.states.get / async_all
   - _read_automations_file   → reads automations.yaml, returns the raw list and each entry's hash
   - _write_and_reload_automations → validates, writes file, reloads
   - _delete_automation_entry → removes automation by ID, reloads
   - _upsert_automation       → creates or replaces one entry under the shared write lock, with optional if_match
   - _set_sensor_state        → hass.states.async_set (notification sensors)
-  - _query_history           → recorder significant states query (raw data)
+  - _query_history           → recorder significant states query (raw data), exposed entities only, optional start/end window
   - _get_camera_image        → camera.async_get_image → base64
   - _notify_scene_change     → updates sensor.nexx_scenes_updated (legacy)
 
@@ -221,7 +224,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `analyze_image`, `upsert_memory` (dead: endpoint removed in the add-on). 120s timeout. |
 | `core/identity.py` | `resolve_request_user_id(hass_user)` — the only place chat derives `user_id`. Tested in `tests/test_identity.py`. |
 | `core/automation_merge.py` | Pure helpers, no HA imports: replace or append an entry (`upsert_entry`), hash of its canonical JSON (`config_hash`), structural check before a write (`check_merge_integrity`), atomic write. |
-| `core/ha_primitives.py` | 9 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. |
+| `core/ha_primitives.py` | HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. `_call_service` and `_process_intent` run as the conversation's user. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
 | `manifest.json` | Integration metadata. Version 1.2.0. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |

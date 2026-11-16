@@ -39,6 +39,7 @@ from .core.api_proxy import NexxApiProxyView
 from .core.identity import resolve_request_user_id
 from .core.ha_primitives import (
     call_service,
+    process_intent,
     get_states,
     read_automations_file,
     read_automations_file_for_tool,
@@ -60,6 +61,8 @@ from .floor_context import enrich_api_prompt
 from .tool_schema import is_json_serializable, schema_to_openapi
 
 if TYPE_CHECKING:
+    from homeassistant.core import Context
+
     from .core.runtime import HGAConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,10 +72,10 @@ PLATFORMS: list[Platform] = [Platform.CONVERSATION]
 
 # Primitives that take the conversation's HA Context (so the logbook and
 # recorder attribute the call to the user who started the conversation).
-_CONTEXT_PRIMITIVES: frozenset[str] = frozenset({"_call_service"})
+_CONTEXT_PRIMITIVES: frozenset[str] = frozenset({"_call_service", "_process_intent"})
 
 
-def _conversation_context(runtime_data, conversation_id: str):
+def _conversation_context(runtime_data, conversation_id: str) -> Context | None:
     """The HA Context registered for a conversation, or None."""
     llm_api = runtime_data.get_llm_api(conversation_id)
     if llm_api is None:
@@ -444,6 +447,7 @@ class HGAToolCallbackView(HomeAssistantView):
             # Primitive names all start with "_" and use underscored identifiers.
             PRIMITIVES = {
                 "_call_service": call_service,
+                "_process_intent": process_intent,
                 "_get_states": get_states,
                 "_read_automations_file": read_automations_file_for_tool,
                 "_write_and_reload_automations": write_and_reload_automations,

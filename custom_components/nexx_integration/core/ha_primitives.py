@@ -138,6 +138,44 @@ async def call_service(
         return _error(str(e))
 
 
+async def process_intent(
+    hass: HomeAssistant,
+    tool_args: dict[str, Any],
+    ha_token: str = "",
+    context: Context | None = None,
+) -> dict[str, Any]:
+    """Run HA's built-in conversation agent as the conversation's user.
+
+    Same result body as POST /api/conversation/process, but the logbook and
+    recorder attribute the command to ``context`` instead of the Supervisor.
+
+    Args (in tool_args):
+        text: The command text
+        language: Optional language code (defaults to the HA config language)
+    """
+    # Imported lazily: tests that only install ha_stubs lack these names.
+    from homeassistant.components import conversation
+    from homeassistant.core import Context as HAContext
+
+    text = tool_args.get("text", "")
+    if not text:
+        return _error("text is required")
+
+    try:
+        result = await conversation.async_converse(
+            hass,
+            text,
+            conversation_id=None,
+            context=context if context is not None else HAContext(),
+            language=tool_args.get("language") or hass.config.language,
+            agent_id=conversation.HOME_ASSISTANT_AGENT,
+        )
+        return _success(result.as_dict())
+    except Exception as e:
+        _LOGGER.exception("Error processing intent")
+        return _error(str(e))
+
+
 # ---------------------------------------------------------------------------
 # 2. get_states — Read entity states
 # ---------------------------------------------------------------------------

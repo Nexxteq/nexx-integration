@@ -147,23 +147,23 @@ def test_chat_view_uses_authenticated_context(root, monkeypatch):
     assert captured[0].context is _ENV.sentinel
 
 
-def _load_voice():
+def _load_voice(monkeypatch):
     root = ha_stubs.load_root_package()
-    sys.modules.setdefault("livekit", SimpleNamespace(api=mock.MagicMock()))
-    sys.modules["livekit"].api = mock.MagicMock()
-    sys.modules["livekit.api"] = sys.modules["livekit"].api
+    livekit = SimpleNamespace(api=mock.MagicMock())
+    monkeypatch.setitem(sys.modules, "livekit", livekit)
+    monkeypatch.setitem(sys.modules, "livekit.api", livekit.api)
     name = f"{root.__name__}.core.voice_real"
     spec = importlib.util.spec_from_file_location(
         name, ha_stubs.REPO / "core" / "voice_session.py"
     )
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
     return module
 
 
 def test_voice_view_uses_authenticated_context(monkeypatch):
-    voice = _load_voice()
+    voice = _load_voice(monkeypatch)
     captured = _capture_llm(monkeypatch)
     runtime = SimpleNamespace(
         store_ha_token=lambda *a: None,
