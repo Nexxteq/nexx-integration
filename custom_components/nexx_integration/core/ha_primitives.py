@@ -16,7 +16,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -40,6 +40,9 @@ from .automation_merge import (
     config_hash,
     upsert_entry,
 )
+
+if TYPE_CHECKING:
+    from homeassistant.core import Context
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,7 +109,10 @@ def _is_exposed(hass: HomeAssistant, entity_id: str) -> bool:
 # ---------------------------------------------------------------------------
 
 async def call_service(
-    hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
+    hass: HomeAssistant,
+    tool_args: dict[str, Any],
+    ha_token: str = "",
+    context: Context | None = None,
 ) -> dict[str, Any]:
     """Call any HA service.
 
@@ -124,7 +130,7 @@ async def call_service(
 
     try:
         await hass.services.async_call(
-            domain, service, service_data, blocking=True
+            domain, service, service_data, blocking=True, context=context
         )
         return _success({"domain": domain, "service": service})
     except Exception as e:

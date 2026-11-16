@@ -151,7 +151,7 @@ class HGAVoiceSessionView(HomeAssistantView):
             try:
                 llm_context = llm.LLMContext(
                     platform=DOMAIN,
-                    context=request.get("hass_context"),
+                    context=self.context(request),
                     language=language,
                     assistant=CONVERSATION_DOMAIN,
                     device_id=device_id,

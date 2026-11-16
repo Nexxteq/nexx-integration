@@ -67,6 +67,19 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.CONVERSATION]
 
 
+# Primitives that take the conversation's HA Context (so the logbook and
+# recorder attribute the call to the user who started the conversation).
+_CONTEXT_PRIMITIVES: frozenset[str] = frozenset({"_call_service"})
+
+
+def _conversation_context(runtime_data, conversation_id: str):
+    """The HA Context registered for a conversation, or None."""
+    llm_api = runtime_data.get_llm_api(conversation_id)
+    if llm_api is None:
+        return None
+    return getattr(getattr(llm_api, "llm_context", None), "context", None)
+
+
 def _is_privileged(request: web.Request) -> bool:
     """Return True iff the request is made by an admin user.
 
@@ -444,7 +457,17 @@ class HGAToolCallbackView(HomeAssistantView):
             handler = PRIMITIVES.get(tool_name)
             if handler:
                 try:
-                    result = await handler(self._hass, tool_args, ha_token)
+                    if tool_name in _CONTEXT_PRIMITIVES:
+                        result = await handler(
+                            self._hass,
+                            tool_args,
+                            ha_token,
+                            context=_conversation_context(
+                                self._runtime_data, conversation_id
+                            ),
+                        )
+                    else:
+                        result = await handler(self._hass, tool_args, ha_token)
                     return web.json_response(result)
                 except Exception as err:
                     _LOGGER.error("Primitive %s failed: %s", tool_name, err)
@@ -648,7 +671,7 @@ class HGAChatView(HomeAssistantView):
             try:
                 llm_context = llm.LLMContext(
                     platform=DOMAIN,
-                    context=request.get("hass_context"),
+                    context=self.context(request),
                     language=language,
                     assistant=CONVERSATION_DOMAIN,
                     device_id=device_id,
