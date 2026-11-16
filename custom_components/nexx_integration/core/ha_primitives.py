@@ -21,6 +21,7 @@ from typing import Any
 import yaml
 
 from homeassistant.components import camera
+from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.automation.config import _async_validate_config_item
 from homeassistant.components.automation.const import DOMAIN as AUTOMATION_DOMAIN
 from homeassistant.components.recorder import history as recorder_history
@@ -86,6 +87,20 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
+def _is_exposed(hass: HomeAssistant, entity_id: str) -> bool:
+    """True when the entity is exposed to the conversation assistant."""
+    # Imported here so the module (and tests that predate phase 0) still load
+    # where the exposed_entities component is not available.
+    from homeassistant.components.homeassistant.exposed_entities import (
+        async_should_expose,
+    )
+
+    try:
+        return bool(async_should_expose(hass, CONVERSATION_DOMAIN, entity_id))
+    except KeyError:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # 1. call_service — Call any HA service
 # ---------------------------------------------------------------------------
@@ -128,13 +143,17 @@ async def get_states(
 
     Args (in tool_args):
         entity_ids: List of entity IDs (optional — empty/missing = all states)
+        exposed_only: When True, only entities exposed to Assist are returned
     """
     entity_ids: list[str] = tool_args.get("entity_ids", [])
+    exposed_only = tool_args.get("exposed_only") is True
 
     try:
         if entity_ids:
             states = {}
             for entity_id in entity_ids:
+                if exposed_only and not _is_exposed(hass, entity_id):
+                    continue
                 state = hass.states.get(entity_id)
                 if state is not None:
                     states[entity_id] = {
@@ -147,6 +166,8 @@ async def get_states(
             all_states = hass.states.async_all()
             states = {}
             for state in all_states:
+                if exposed_only and not _is_exposed(hass, state.entity_id):
+                    continue
                 states[state.entity_id] = {
                     "state": state.state,
                     "attributes": _json_safe(dict(state.attributes)),
@@ -615,6 +636,9 @@ async def query_history(
 
     if not entity_ids:
         return _error("entity_ids is required")
+
+    if not all(_is_exposed(hass, entity_id) for entity_id in entity_ids):
+        return _error("history not available for one or more requested entities")
 
     now = dt_util.utcnow()
     start_time = now - timedelta(hours=hours_back)
