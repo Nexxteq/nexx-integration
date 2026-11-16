@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from pathlib import Path
@@ -170,7 +171,7 @@ async def process_intent(
             language=tool_args.get("language") or hass.config.language,
             agent_id=conversation.HOME_ASSISTANT_AGENT,
         )
-        return _success(result.as_dict())
+        return _success(_json_safe(result.as_dict()))
     except Exception as e:
         _LOGGER.exception("Error processing intent")
         return _error(str(e))
@@ -666,6 +667,9 @@ async def set_sensor_state(
 # 7. query_history — Query recorder for entity history
 # ---------------------------------------------------------------------------
 
+_END_OF_DAY_RE = re.compile(r"[T ](24):00(?::00(?:\.0+)?)?(?=$|Z|z|[+-]\d{2}:?\d{2}$)")
+
+
 def _parse_history_time(value: Any, tz: tzinfo) -> datetime | None:
     """Parse an ISO 8601 string to an aware UTC datetime; naive means house-local."""
     if not isinstance(value, str):
@@ -673,10 +677,18 @@ def _parse_history_time(value: Any, tz: tzinfo) -> datetime | None:
     text = value.strip()
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
+    # End-of-day form "T24:00:00" (ISO 8601) is the next day at 00:00.
+    next_day = False
+    m = _END_OF_DAY_RE.search(text)
+    if m:
+        text = text[: m.start(1)] + "00" + text[m.end(1):]
+        next_day = True
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
+    if next_day:
+        parsed = parsed + timedelta(days=1)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=tz)
     return parsed.astimezone(timezone.utc)
@@ -688,7 +700,8 @@ def _history_window(
     """Return the (start, end) UTC window to query.
 
     Uses start_time/end_time when both parse and start < end (end capped at
-    now); otherwise falls back to the last ``hours_back`` hours.
+    now). A window entirely in the future (start >= now) is empty (now, now).
+    Otherwise (missing/unparseable, or inverted with start < now) falls back to the last ``hours_back`` hours.
     """
     start = _parse_history_time(tool_args.get("start_time"), tz)
     end = _parse_history_time(tool_args.get("end_time"), tz)
@@ -696,6 +709,9 @@ def _history_window(
         end = min(end, now)
         if start < end:
             return start, end
+        if start >= now:
+            # Window entirely in the future: nothing can have happened yet.
+            return now, now
     hours_back = tool_args.get("hours_back", 24)
     return now - timedelta(hours=hours_back), now
 

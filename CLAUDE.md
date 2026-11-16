@@ -227,7 +227,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `core/ha_primitives.py` | HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. `_call_service` and `_process_intent` run as the conversation's user. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
-| `manifest.json` | Integration metadata. Version 1.2.0. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
+| `manifest.json` | Integration metadata. Version 1.3.2. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
 
 ---
 
@@ -251,7 +251,7 @@ Stored in HA config entry (data + options):
 
 - The integration runs inside Home Assistant as a custom component under `custom_components/nexx_integration/`
 - Python version follows HA Core requirements
-- Tests in `tests/` are pure Python. pytest can't collect from the repo root (root `__init__.py` imports HA), so run them directly, e.g. `.venv/bin/python tests/test_identity.py`
+- Tests in `tests/` are pure Python with a harness in `tests/conftest.py` (HA stubs in `tests/ha_stubs.py`, extra stand-ins in `tests/phase0_stubs.py`). pytest can't collect from the repo root (root `__init__.py` imports HA), so run from `tests/` with a venv that has PyYAML and pytest, e.g. `cd tests && <venv>/bin/python -m pytest -q -p no:cacheprovider --ignore=test_tool_schema.py` (`test_options_flow_creates_entry_when_addon_unreachable` is a known pre-existing failure)
 - `conversation.py` is kept for backward compatibility but should not be used for new features; use `/api/hga/chat` instead
 - Tool callback endpoint (`/api/hga/tool_callback`) has `requires_auth = False` but checks `_is_privileged` manually (admin / Supervisor)
 - Automation validation uses HA internal API `_async_validate_config_item` (prefixed underscore = private API, may break on HA updates)

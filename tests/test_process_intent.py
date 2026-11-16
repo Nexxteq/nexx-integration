@@ -61,6 +61,18 @@ def test_runs_builtin_agent_with_context(monkeypatch):
     )
 
 
+def test_non_serialisable_values_never_fail_the_command(monkeypatch):
+    import json
+    from datetime import datetime, timezone
+
+    body = {"response": {"when": datetime(2026, 11, 16, tzinfo=timezone.utc)}}
+    _converse(monkeypatch, return_value=_result(body))
+    out = asyncio.run(_ENV.prim.process_intent(_hass(), {"text": "luz"}, ""))
+    assert out["success"] is True
+    assert out["data"]["response"]["when"] == "2026-11-16T00:00:00+00:00"
+    json.dumps(out)
+
+
 def test_language_defaults_to_hass_config(monkeypatch):
     spy = _converse(monkeypatch, return_value=_result({}))
     asyncio.run(_ENV.prim.process_intent(_hass(), {"text": "luz"}, "", context=_ENV.Context()))
