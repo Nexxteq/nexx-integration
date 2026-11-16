@@ -13,7 +13,7 @@ import asyncio
 import base64
 import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -622,6 +622,40 @@ async def set_sensor_state(
 # 7. query_history — Query recorder for entity history
 # ---------------------------------------------------------------------------
 
+def _parse_history_time(value: Any, tz: tzinfo) -> datetime | None:
+    """Parse an ISO 8601 string to an aware UTC datetime; naive means house-local."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=tz)
+    return parsed.astimezone(timezone.utc)
+
+
+def _history_window(
+    tool_args: dict[str, Any], tz: tzinfo, now: datetime
+) -> tuple[datetime, datetime]:
+    """Return the (start, end) UTC window to query.
+
+    Uses start_time/end_time when both parse and start < end (end capped at
+    now); otherwise falls back to the last ``hours_back`` hours.
+    """
+    start = _parse_history_time(tool_args.get("start_time"), tz)
+    end = _parse_history_time(tool_args.get("end_time"), tz)
+    if start is not None and end is not None:
+        end = min(end, now)
+        if start < end:
+            return start, end
+    hours_back = tool_args.get("hours_back", 24)
+    return now - timedelta(hours=hours_back), now
+
+
 async def query_history(
     hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
 ) -> dict[str, Any]:
@@ -630,9 +664,13 @@ async def query_history(
     Args (in tool_args):
         entity_ids: List of entity IDs to query
         hours_back: Number of hours of history (default 24)
+        start_time, end_time: optional ISO 8601 window; naive values are in the
+            house time zone. Used when both parse and start < end.
+
+    The effective window is returned as a top-level ``window`` key, outside
+    ``data``, whose shape stays {entity_id: [...]} for older add-ons.
     """
     entity_ids: list[str] = tool_args.get("entity_ids", [])
-    hours_back: int = tool_args.get("hours_back", 24)
 
     if not entity_ids:
         return _error("entity_ids is required")
@@ -640,9 +678,14 @@ async def query_history(
     if not all(_is_exposed(hass, entity_id) for entity_id in entity_ids):
         return _error("history not available for one or more requested entities")
 
-    now = dt_util.utcnow()
-    start_time = now - timedelta(hours=hours_back)
-    end_time = now
+    time_zone = hass.config.time_zone
+    tz = dt_util.get_time_zone(time_zone) or timezone.utc
+    start_time, end_time = _history_window(tool_args, tz, dt_util.utcnow())
+    window = {
+        "start": start_time.astimezone(tz).isoformat(),
+        "end": end_time.astimezone(tz).isoformat(),
+        "time_zone": time_zone,
+    }
 
     try:
         with recorder_session_scope(hass=hass, read_only=True) as session:
@@ -665,7 +708,7 @@ async def query_history(
         return _error(str(e))
 
     if not result:
-        return _success({})
+        return {**_success({}), "window": window}
 
     # Convert to raw state change list per entity
     output: dict[str, list[dict[str, Any]]] = {}
@@ -680,7 +723,7 @@ async def query_history(
             })
         output[entity_id] = state_list
 
-    return _success(output)
+    return {**_success(output), "window": window}
 
 
 # ---------------------------------------------------------------------------

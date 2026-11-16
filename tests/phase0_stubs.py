@@ -21,10 +21,6 @@ class Context:
         self.id = id or "ctx-0"
 
 
-async def _async_should_expose(hass, assistant, entity_id):  # tests patch this
-    return True
-
-
 def _async_should_expose_sync(hass, assistant, entity_id):
     return True
 
