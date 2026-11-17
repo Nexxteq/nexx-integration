@@ -131,6 +131,7 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - Add-on calls HA primitives via `POST /api/hga/tool_callback/{conversation_id}`
 
 ### Mobile App (nexxteq-mobile)
+- App calls `GET /api/hga/capabilities` (any logged-in user) to learn if the chat can answer (`chat_available`); it comes from the add-on's `/api/health`, `null` when unknown. Tested in `tests/test_capabilities.py`
 - App calls `POST /api/hga/chat` for text conversations (HA Bearer token auth)
 - App calls `POST /api/hga/voice/session` for voice sessions (returns LiveKit connection details)
 - App subscribes to `sensor.nexx_automations_updated` and `sensor.nexx_scenes_updated` via HA WebSocket for real-time sync
@@ -198,6 +199,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `/api/hga/tool_callback/{conversation_id}` | POST | Privileged | `HGAToolCallbackView` | Receives tool calls from add-on, routes to internal handlers or HA LLM API. |
 | `/api/hga/voice/session/{conversation_id}/credentials` | GET | Privileged | `HGAVoiceCredentialsView` | Returns the stored HA token for a voice conversation (add-on worker only). |
 | `/api/hga/chat` | POST | Yes | `HGAChatView` | Text chat endpoint for Flutter app. `user_id` = authenticated HA user. Registers LLM API, forwards to add-on, returns response. |
+| `/api/hga/capabilities` | GET | Yes (any user, not admin-only) | `HGACapabilitiesView` | `{chat_available: true\|false\|null}` from the add-on's `/api/health` (`AddonClient.chat_available`, 5 s timeout; `null` = no usable answer). Read on every request. App hides the chat when false. |
 | `/api/hga/voice/session` | POST | Yes | `HGAVoiceSessionView` | Creates LiveKit voice session. Returns JWT, room name, LiveKit URL. |
 | `/api/hga/automation` | GET | Privileged | `HGAAutomationCollectionView` | All entries of automations.yaml with their hashes, for the Nexx API. |
 | `/api/hga/automation` | POST | Privileged | `HGAAutomationCollectionView` | Creates an automation. Generates the id (`uuid4().hex`). Returns `{id, entity_id, hash}`, or `{error, code}`. |

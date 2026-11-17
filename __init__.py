@@ -48,6 +48,7 @@ from .core.ha_primitives import (
     get_camera_image,
 )
 from .core.automation_merge import config_hash
+from .core.capabilities_view import HGACapabilitiesView
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
@@ -987,6 +988,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # even if the HTTP add-on isn't reachable yet
     hass.http.register_view(HGAToolsView(hass, instance_id, instance_secret))
     _LOGGER.info("Registered tools endpoint at /api/hga/tools")
+
+    # Tells the app whether the chat can answer (add-on has an LLM key).
+    # Before the health check, which can take 120 s: until this exists the app
+    # gets a 404 and takes this house for one with an old integration. Until
+    # runtime_data is stored below, the view answers null.
+    hass.http.register_view(HGACapabilitiesView(hass, DOMAIN))
+    _LOGGER.info("Registered capabilities endpoint at /api/hga/capabilities")
 
     # Verify add-on is reachable (for HTTP conversation mode)
     addon_reachable = await addon_client.health_check()
