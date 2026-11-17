@@ -9,9 +9,12 @@ with either {"success": True, "data": ...} or {"success": False, "error": "..."}
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import logging
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +30,15 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.recorder import get_instance as get_recorder_instance
 from homeassistant.helpers.recorder import session_scope as recorder_session_scope
+from homeassistant.helpers import entity_registry as er
 import homeassistant.util.dt as dt_util
 
-from .automation_merge import atomic_write_text, check_merge_integrity
+from .automation_merge import (
+    atomic_write_text,
+    check_merge_integrity,
+    config_hash,
+    upsert_entry,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,9 +56,12 @@ def _success(data: Any) -> dict[str, Any]:
     return {"success": True, "data": data}
 
 
-def _error(message: str) -> dict[str, Any]:
-    """Return an error result."""
-    return {"success": False, "error": message}
+def _error(message: str, code: str | None = None) -> dict[str, Any]:
+    """Return an error result, with an optional machine-readable ``code``."""
+    result: dict[str, Any] = {"success": False, "error": message}
+    if code is not None:
+        result["code"] = code
+    return result
 
 
 def _json_safe(value: Any) -> Any:
@@ -155,7 +167,12 @@ async def read_automations_file(
 ) -> dict[str, Any]:
     """Read and parse the automations.yaml file.
 
-    Returns {"automations": list} on success.
+    Returns {"automations": list, "hashes": {id: config_hash}} on success.
+    ``hashes`` covers the entries with a string id (the first one if an id is
+    repeated), so a caller can pass the hash of what it read as ``if_match``.
+    The entries are returned as parsed, for in-process callers; the tool
+    callback registers ``read_automations_file_for_tool`` instead, which makes
+    them encodable.
     """
     import aiofiles
 
@@ -165,12 +182,94 @@ async def read_automations_file(
             content = await f.read()
             automations = yaml.safe_load(content)
             automations = automations if isinstance(automations, list) else []
-            return _success({"automations": automations})
+            hashes: dict[str, str] = {}
+            for entry in automations:
+                aid = entry.get("id") if isinstance(entry, dict) else None
+                if not aid or not isinstance(aid, str) or aid in hashes:
+                    continue
+                try:
+                    hashes[aid] = config_hash(entry)
+                except (TypeError, ValueError):
+                    # e.g. an unquoted `on:` key beside string keys, or a
+                    # self-referencing entry
+                    continue
+            return _success({"automations": automations, "hashes": hashes})
     except FileNotFoundError:
-        return _success({"automations": []})
+        return _success({"automations": [], "hashes": {}})
     except Exception as e:
         _LOGGER.exception("Error reading automations file")
         return _error(str(e))
+
+
+def _wire_safe(entry: Any) -> Any:
+    """Return an entry the tool callback's plain ``json.dumps`` can encode.
+
+    Values are encoded with ``default=str`` like ``config_hash`` (an unquoted
+    date reads as the text it was written as). ``default`` does not apply to
+    keys, so an entry with a date key falls back to ``_json_safe``, which turns
+    keys into text too. Either way one odd entry never takes the others down.
+    """
+    try:
+        return json.loads(json.dumps(entry, default=str))
+    except (TypeError, ValueError):
+        return _json_safe(entry)
+
+
+async def read_automations_file_for_tool(
+    hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
+) -> dict[str, Any]:
+    """``read_automations_file`` for the tool callback: same result, but every
+    entry is encodable (dates read as text). Hashes are of the raw entries."""
+    result = await read_automations_file(hass, tool_args, ha_token)
+    if result.get("success"):
+        data = result["data"]
+        data["automations"] = [_wire_safe(a) for a in data["automations"]]
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Shared lock for every write to automations.yaml
+# ---------------------------------------------------------------------------
+
+# Taken by every code path that writes automations.yaml, from reading the file
+# until it is written (upsert and delete also hold it through the reload), so
+# two writers can never lose each other's work.
+# (Edits made in HA's own UI use a different lock; that race is accepted.)
+_AUTOMATIONS_LOCK = asyncio.Lock()
+
+
+def _read_automations_sync(path: Path) -> list[dict[str, Any]]:
+    """Read automations.yaml. Missing or empty file is an empty list.
+
+    Raises ValueError if the file holds something other than a list, and
+    yaml.YAMLError if it does not parse, so a writer never overwrites a file it
+    could not understand.
+    """
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    data = yaml.safe_load(content)
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise ValueError("automations.yaml does not contain a list")
+    return data
+
+
+async def read_automations_strict(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Read the current file, raising if it can't be understood.
+
+    For callers that must tell an empty house from an unreadable file. Needs no
+    lock to read: writers replace the file atomically.
+    """
+    path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
+    return await hass.async_add_executor_job(_read_automations_sync, path)
+
+
+async def _read_automations_for_write(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Read the current file from disk. Call only while holding the lock."""
+    return await read_automations_strict(hass)
 
 
 # ---------------------------------------------------------------------------
@@ -198,11 +297,64 @@ async def write_and_reload_automations(
         return _error("automations must be a list")
 
     if new_ids is None:
-        # ---- Legacy path (unchanged) ----
+        # ---- Legacy path (unchanged apart from the lock) ----
         import aiofiles
 
-        for auto in automations:
-            if validate_ids is not None and auto.get("id") not in validate_ids:
+        async with _AUTOMATIONS_LOCK:
+            for auto in automations:
+                if validate_ids is not None and auto.get("id") not in validate_ids:
+                    continue
+                try:
+                    await _async_validate_config_item(
+                        hass=hass, config=auto,
+                        raise_on_errors=True, warn_on_errors=False,
+                    )
+                except Exception as err:
+                    return _error(
+                        f"Validation failed for automation "
+                        f"'{auto.get('alias', auto.get('id', '?'))}': {err}"
+                    )
+
+            automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
+            try:
+                async with aiofiles.open(automations_path, "w", encoding="utf-8") as f:
+                    content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
+                    await f.write(content)
+            except Exception as e:
+                _LOGGER.exception("Error writing automations file")
+                return _error(str(e))
+
+            try:
+                await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
+            except Exception as e:
+                _LOGGER.exception("Error reloading automations")
+                return _error(f"File written but reload failed: {e}")
+
+            return _success({"count": len(automations)})
+
+    # ---- Transactional path (new_ids given) ----
+    # The caller's list is only a source of the *new* automations: the existing
+    # ones are re-read from disk under the lock, so a write that landed after
+    # the caller read the file is never lost.
+    new = [a for a in automations
+           if isinstance(a, dict) and a.get("id") in new_ids]
+
+    created: list[str] = []
+    failed: list[dict[str, Any]] = []
+    valid_new: list[dict[str, Any]] = []
+
+    async with _AUTOMATIONS_LOCK:
+        try:
+            existing = await _read_automations_for_write(hass)
+        except Exception as e:
+            _LOGGER.exception("Error reading automations file")
+            return _error(f"Could not read automations.yaml: {e}")
+
+        for auto in new:
+            aid = auto.get("id")
+            alias = (auto.get("alias") or "").strip()
+            if not alias:
+                failed.append({"id": aid, "reason": "missing alias"})
                 continue
             try:
                 await _async_validate_config_item(
@@ -210,16 +362,27 @@ async def write_and_reload_automations(
                     raise_on_errors=True, warn_on_errors=False,
                 )
             except Exception as err:
-                return _error(
-                    f"Validation failed for automation "
-                    f"'{auto.get('alias', auto.get('id', '?'))}': {err}"
-                )
+                failed.append({"id": aid, "alias": alias,
+                               "reason": f"invalid automation: {err}"})
+                continue
+            valid_new.append(auto)
+            created.append(aid)
+
+        if not valid_new:
+            return _success({"created": [], "failed": failed, "count": len(existing)})
+
+        final = existing + valid_new
+
+        integrity_error = check_merge_integrity(final, existing, valid_new)
+        if integrity_error is not None:
+            return _error(f"Refusing to write automations.yaml: {integrity_error}")
 
         automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
+        content = yaml.dump(final, allow_unicode=True, sort_keys=False)
         try:
-            async with aiofiles.open(automations_path, "w", encoding="utf-8") as f:
-                content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
-                await f.write(content)
+            await hass.async_add_executor_job(
+                atomic_write_text, automations_path, content
+            )
         except Exception as e:
             _LOGGER.exception("Error writing automations file")
             return _error(str(e))
@@ -229,60 +392,6 @@ async def write_and_reload_automations(
         except Exception as e:
             _LOGGER.exception("Error reloading automations")
             return _error(f"File written but reload failed: {e}")
-
-        return _success({"count": len(automations)})
-
-    # ---- Transactional path (new_ids given) ----
-    new_id_set = set(new_ids)
-    new = [a for a in automations
-           if isinstance(a, dict) and a.get("id") in new_id_set]
-    existing = [a for a in automations
-                if not (isinstance(a, dict) and a.get("id") in new_id_set)]
-
-    created: list[str] = []
-    failed: list[dict[str, Any]] = []
-    valid_new: list[dict[str, Any]] = []
-
-    for auto in new:
-        aid = auto.get("id")
-        alias = (auto.get("alias") or "").strip()
-        if not alias:
-            failed.append({"id": aid, "reason": "missing alias"})
-            continue
-        try:
-            await _async_validate_config_item(
-                hass=hass, config=auto,
-                raise_on_errors=True, warn_on_errors=False,
-            )
-        except Exception as err:
-            failed.append({"id": aid, "alias": alias,
-                           "reason": f"invalid automation: {err}"})
-            continue
-        valid_new.append(auto)
-        created.append(aid)
-
-    if not valid_new:
-        return _success({"created": [], "failed": failed, "count": len(existing)})
-
-    final = existing + valid_new
-
-    integrity_error = check_merge_integrity(final, existing)
-    if integrity_error is not None:
-        return _error(f"Refusing to write automations.yaml: {integrity_error}")
-
-    automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
-    content = yaml.dump(final, allow_unicode=True, sort_keys=False)
-    try:
-        atomic_write_text(automations_path, content)
-    except Exception as e:
-        _LOGGER.exception("Error writing automations file")
-        return _error(str(e))
-
-    try:
-        await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
-    except Exception as e:
-        _LOGGER.exception("Error reloading automations")
-        return _error(f"File written but reload failed: {e}")
 
     return _success({"created": created, "failed": failed, "count": len(final)})
 
@@ -299,50 +408,164 @@ async def delete_automation_entry(
     Args (in tool_args):
         automation_id: The automation ID to delete
     """
-    import aiofiles
-
     automation_id = tool_args.get("automation_id", "")
     if not automation_id:
         return _error("automation_id is required")
 
-    # Read existing automations
     automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
-    try:
-        async with aiofiles.open(automations_path, encoding="utf-8") as f:
-            content = await f.read()
-            automations = yaml.safe_load(content)
-            automations = automations if isinstance(automations, list) else []
-    except FileNotFoundError:
-        return _error("automations.yaml not found")
-    except Exception as e:
-        _LOGGER.exception("Error reading automations file")
-        return _error(str(e))
+    async with _AUTOMATIONS_LOCK:
+        # Read existing automations
+        if not await hass.async_add_executor_job(automations_path.exists):
+            return _error("automations.yaml not found")
+        try:
+            automations = await _read_automations_for_write(hass)
+        except Exception as e:
+            _LOGGER.exception("Error reading automations file")
+            return _error(str(e))
 
-    # Filter out the matching automation
-    original_count = len(automations)
-    automations = [a for a in automations if a.get("id") != automation_id]
+        # Filter out the matching automation
+        original_count = len(automations)
+        automations = [a for a in automations if a.get("id") != automation_id]
 
-    if len(automations) == original_count:
-        return _error(f"Automation '{automation_id}' not found")
+        if len(automations) == original_count:
+            return _error(f"Automation '{automation_id}' not found")
 
-    # Write back
-    try:
-        async with aiofiles.open(automations_path, "w", encoding="utf-8") as f:
+        # Write back
+        try:
             content = yaml.dump(automations, allow_unicode=True, sort_keys=False)
-            await f.write(content)
-    except Exception as e:
-        _LOGGER.exception("Error writing automations file")
-        return _error(str(e))
+            await hass.async_add_executor_job(
+                atomic_write_text, automations_path, content
+            )
+        except Exception as e:
+            _LOGGER.exception("Error writing automations file")
+            return _error(str(e))
 
-    # Reload
-    try:
-        await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
-    except Exception as e:
-        _LOGGER.exception("Error reloading automations")
-        return _error(f"Automation deleted from file but reload failed: {e}")
+        # Reload
+        try:
+            await hass.services.async_call(AUTOMATION_DOMAIN, SERVICE_RELOAD)
+        except Exception as e:
+            _LOGGER.exception("Error reloading automations")
+            return _error(f"Automation deleted from file but reload failed: {e}")
 
     _LOGGER.info("Deleted automation %s from automations.yaml", automation_id)
     return _success({"automation_id": automation_id})
+
+
+# ---------------------------------------------------------------------------
+# 5b. upsert_automation — create or replace one automation, safely
+# ---------------------------------------------------------------------------
+
+async def upsert_automation(
+    hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
+) -> dict[str, Any]:
+    """Create or replace one automation under the shared write lock.
+
+    Args (in tool_args):
+        automation: dict with an ``id`` (the automation to write)
+        if_match: optional hash (``config_hash``) the current entry must have;
+            otherwise the write is refused with code ``conflict``
+        must_exist: optional bool; if true and the id is not in the file,
+            code ``not_found``
+
+    Returns ``{"success": True, "data": {"id", "entity_id", "hash"}}`` or
+    ``{"success": False, "error", "code"}`` with code one of ``conflict``,
+    ``not_found``, ``invalid``, ``write_failed`` (nothing changed) or
+    ``reload_failed`` (the file was written but the reload failed).
+    """
+    automation = tool_args.get("automation")
+    if_match = tool_args.get("if_match")
+    must_exist = bool(tool_args.get("must_exist", False))
+
+    if not isinstance(automation, dict):
+        return _error("automation must be a mapping", "invalid")
+    aid = automation.get("id")
+    if not aid or not isinstance(aid, str):
+        return _error("automation.id must be a non-empty string", "invalid")
+
+    automations_path = Path(hass.config.config_dir) / AUTOMATION_CONFIG_PATH
+    async with _AUTOMATIONS_LOCK:
+        # 1. Read the file as it is now.
+        try:
+            existing = await _read_automations_for_write(hass)
+        except Exception as e:
+            _LOGGER.exception("Error reading automations file")
+            return _error(f"Could not read automations.yaml: {e}", "write_failed")
+
+        current = next(
+            (a for a in existing if isinstance(a, dict) and a.get("id") == aid),
+            None,
+        )
+        if must_exist and current is None:
+            return _error(f"Automation '{aid}' not found", "not_found")
+
+        # 2. Optimistic concurrency.
+        if if_match is not None and (
+            current is None or config_hash(current) != if_match
+        ):
+            return _error(
+                f"Automation '{aid}' changed since it was read", "conflict"
+            )
+
+        # 3. HA schema validation.
+        try:
+            await _async_validate_config_item(
+                hass=hass, config=automation,
+                raise_on_errors=True, warn_on_errors=False,
+            )
+        except Exception as err:
+            return _error(f"invalid automation: {err}", "invalid")
+
+        # 4. Merge, structural check, atomic write. The check and the dump take
+        # hundreds of ms on a big file, so they leave HA's event loop too.
+        final = upsert_entry(existing, automation)
+        integrity_error = await hass.async_add_executor_job(
+            check_merge_integrity, final, existing, [automation]
+        )
+        if integrity_error is not None:
+            return _error(
+                f"Refusing to write automations.yaml: {integrity_error}",
+                "write_failed",
+            )
+        try:
+            content = await hass.async_add_executor_job(
+                partial(yaml.dump, final, allow_unicode=True, sort_keys=False)
+            )
+            await hass.async_add_executor_job(
+                atomic_write_text, automations_path, content
+            )
+        except Exception as e:
+            _LOGGER.exception("Error writing automations file")
+            return _error(str(e), "write_failed")
+
+        # 5. Reload and wait, so the entity exists when we answer.
+        try:
+            await hass.services.async_call(
+                AUTOMATION_DOMAIN, SERVICE_RELOAD, blocking=True
+            )
+        except Exception as e:
+            _LOGGER.exception("Error reloading automations")
+            return _error(f"File written but reload failed: {e}", "reload_failed")
+
+        # 6. Tell the app to refresh.
+        hass.states.async_set(
+            "sensor.nexx_automations_updated",
+            datetime.now().isoformat(),
+            {
+                "reason": "updated" if current is not None else "created",
+                "automation_id": aid,
+            },
+        )
+
+        # 7. Resolve the entity.
+        entity_id = er.async_get(hass).async_get_entity_id(
+            "automation", "automation", aid
+        )
+
+    return _success({
+        "id": aid,
+        "entity_id": entity_id,
+        "hash": config_hash(automation),
+    })
 
 
 # ---------------------------------------------------------------------------
