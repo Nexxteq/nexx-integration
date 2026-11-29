@@ -19,7 +19,7 @@ from pathlib import Path
 
 import aiohttp
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration"
 _STUBBED = ("homeassistant", "homeassistant.components", "homeassistant.components.http")
 _MISSING = object()
 _saved_modules: dict = {}

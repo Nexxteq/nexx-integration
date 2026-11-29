@@ -8,7 +8,7 @@ from pathlib import Path
 
 import voluptuous as vol
 
-_MOD_PATH = Path(__file__).resolve().parent.parent / "tool_schema.py"
+_MOD_PATH = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration" / "tool_schema.py"
 _spec = importlib.util.spec_from_file_location("tool_schema", _MOD_PATH)
 tool_schema = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool_schema)

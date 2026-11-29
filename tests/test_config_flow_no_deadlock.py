@@ -22,7 +22,7 @@ import sys
 import types
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration"
 
 
 def _install_ha_stubs() -> None:
@@ -133,13 +133,14 @@ config_flow = _load_config_flow()
 def test_default_addon_url_is_supervisor_dns_not_localhost():
     """`localhost` from HA Core never reaches the add-on container.
 
-    HA add-ons address each other via the Supervisor DNS hostname
-    (`local-<slug>`), as documented in the add-on's own config.yaml. The slug
-    is `nexx_conversation`, so the default must target that host.
+    HA add-ons address each other via the Supervisor DNS hostname (the full
+    add-on slug with underscores as dashes). The Nexx Conversation add-on ships
+    from the public `nexx-addons` store, whose deterministic slug prefix is
+    `eba3886d`, so the default targets `eba3886d-nexx-conversation`.
     """
     url = config_flow.DEFAULT_ADDON_URL
     assert "localhost" not in url, url
-    assert url == "http://local-nexx-conversation:5001", url
+    assert url == "http://eba3886d-nexx-conversation:5001", url
 
 
 def test_step_user_creates_entry_when_addon_unreachable():
@@ -175,7 +176,11 @@ def test_options_flow_creates_entry_when_addon_unreachable():
         entry = sys.modules["homeassistant.config_entries"].ConfigEntry(
             data={"addon_url": "http://local-nexx-conversation:5001"}
         )
-        flow = config_flow.HomeGenerativeAgentOptionsFlow(entry)
+        # HA's OptionsFlow takes no constructor args since 2024.11; it provides
+        # `config_entry` as a read-only property. Mirror that: construct bare and
+        # let the flow read config_entry (a plain attr on the stub base).
+        flow = config_flow.HomeGenerativeAgentOptionsFlow()
+        flow.config_entry = entry
         flow.hass = object()
         result = asyncio.run(flow.async_step_init({"addon_url": "http://elsewhere:5001"}))
     finally:

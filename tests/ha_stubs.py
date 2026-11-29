@@ -11,7 +11,7 @@ import sys
 import types
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration"
 
 # module name -> attributes the code under test reads from it
 _STUBS: dict[str, dict] = {

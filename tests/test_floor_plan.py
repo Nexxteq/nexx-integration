@@ -3,7 +3,7 @@
 import importlib.util
 from pathlib import Path
 
-_MOD_PATH = Path(__file__).resolve().parent.parent / "floor_plan.py"
+_MOD_PATH = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration" / "floor_plan.py"
 _spec = importlib.util.spec_from_file_location("floor_plan", _MOD_PATH)
 floor_plan = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(floor_plan)

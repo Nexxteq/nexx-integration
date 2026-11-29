@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import logging
 from typing import Any
 
@@ -145,79 +144,5 @@ class AddonClient:
                 return data.get("response", "")
         except aiohttp.ClientError as e:
             _LOGGER.exception("Conversation request failed")
-            raise RuntimeError(f"Add-on request failed: {e}") from e
-
-    async def analyze_image(
-        self,
-        image_bytes: bytes,
-        camera_name: str,
-        detection_keywords: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """
-        Send an image for analysis.
-
-        Args:
-            image_bytes: Raw image bytes.
-            camera_name: Name of the camera.
-            detection_keywords: Optional keywords to focus on.
-
-        Returns:
-            Analysis result with summary and detected people.
-        """
-        session = await self._get_session()
-        payload = {
-            "image_base64": base64.b64encode(image_bytes).decode("utf-8"),
-            "camera_name": camera_name,
-            "detection_keywords": detection_keywords,
-        }
-
-        try:
-            async with session.post(
-                f"{self._base_url}/api/analyze_image",
-                json=payload,
-            ) as resp:
-                resp.raise_for_status()
-                return await resp.json()
-        except aiohttp.ClientError as e:
-            _LOGGER.exception("Image analysis request failed")
-            raise RuntimeError(f"Add-on request failed: {e}") from e
-
-    async def upsert_memory(
-        self,
-        content: str,
-        context: str = "",
-        memory_id: str = "",
-        user_id: str = "default_user",
-    ) -> str:
-        """
-        Store or update a memory.
-
-        Args:
-            content: Memory content.
-            context: Additional context.
-            memory_id: Optional ID for updates.
-            user_id: User identifier for memory namespace.
-
-        Returns:
-            Result message.
-        """
-        session = await self._get_session()
-        payload = {
-            "content": content,
-            "context": context,
-            "memory_id": memory_id,
-            "user_id": user_id,
-        }
-
-        try:
-            async with session.post(
-                f"{self._base_url}/api/upsert_memory",
-                json=payload,
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
-                return data.get("result", "")
-        except aiohttp.ClientError as e:
-            _LOGGER.exception("Memory upsert request failed")
             raise RuntimeError(f"Add-on request failed: {e}") from e
 
