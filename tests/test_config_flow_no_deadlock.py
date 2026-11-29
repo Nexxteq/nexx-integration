@@ -133,13 +133,14 @@ config_flow = _load_config_flow()
 def test_default_addon_url_is_supervisor_dns_not_localhost():
     """`localhost` from HA Core never reaches the add-on container.
 
-    HA add-ons address each other via the Supervisor DNS hostname
-    (`local-<slug>`), as documented in the add-on's own config.yaml. The slug
-    is `nexx_conversation`, so the default must target that host.
+    HA add-ons address each other via the Supervisor DNS hostname (the full
+    add-on slug with underscores as dashes). The Nexx Conversation add-on ships
+    from the public `nexx-addons` store, whose deterministic slug prefix is
+    `eba3886d`, so the default targets `eba3886d-nexx-conversation`.
     """
     url = config_flow.DEFAULT_ADDON_URL
     assert "localhost" not in url, url
-    assert url == "http://local-nexx-conversation:5001", url
+    assert url == "http://eba3886d-nexx-conversation:5001", url
 
 
 def test_step_user_creates_entry_when_addon_unreachable():
