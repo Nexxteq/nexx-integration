@@ -3,7 +3,7 @@
 import importlib.util
 from pathlib import Path
 
-_MOD_PATH = Path(__file__).resolve().parent.parent / "exposure_plan.py"
+_MOD_PATH = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration" / "exposure_plan.py"
 _spec = importlib.util.spec_from_file_location("exposure_plan", _MOD_PATH)
 exposure_plan = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(exposure_plan)

@@ -7,6 +7,7 @@ for AI processing. All LLM logic runs in the add-on.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -18,7 +19,7 @@ from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import llm
 
 from .const import (
@@ -31,17 +32,23 @@ from .const import (
     DEFAULT_ADDON_URL,
     DOMAIN,
 )
-from .core.addon_client import AddonClient
+from .core.addon_client import AddonClient, body_language
+from .core.identity import resolve_request_user_id
 from .core.ha_primitives import (
     call_service,
     get_states,
     read_automations_file,
+    read_automations_file_for_tool,
+    read_automations_strict,
     write_and_reload_automations,
     delete_automation_entry,
+    upsert_automation,
     set_sensor_state,
     query_history,
     get_camera_image,
 )
+from .core.automation_merge import config_hash
+from .core.capabilities_view import HGACapabilitiesView
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
@@ -422,9 +429,10 @@ class HGAToolCallbackView(HomeAssistantView):
             PRIMITIVES = {
                 "_call_service": call_service,
                 "_get_states": get_states,
-                "_read_automations_file": read_automations_file,
+                "_read_automations_file": read_automations_file_for_tool,
                 "_write_and_reload_automations": write_and_reload_automations,
                 "_delete_automation_entry": delete_automation_entry,
+                "_upsert_automation": upsert_automation,
                 "_set_sensor_state": set_sensor_state,
                 "_query_history": query_history,
                 "_get_camera_image": get_camera_image,
@@ -543,7 +551,6 @@ class HGAChatView(HomeAssistantView):
         {
             "text": "Turn on the lights",
             "conversation_id": "optional-uuid",
-            "user_id": "optional-user-id",
             "context_metadata": {}
         }
 
@@ -588,11 +595,15 @@ class HGAChatView(HomeAssistantView):
             conversation_id = data.get("conversation_id") or str(uuid4())
             context_metadata = data.get("context_metadata", {})
             device_id = data.get("device_id")
-            language = data.get("language") or self._hass.config.language
+            # The app's language (Profile). Only this one goes to the add-on:
+            # without it the add-on uses "en" like voice. HA's own language is
+            # just the fallback for the LLM context.
+            app_language = body_language(data)
+            language = app_language or self._hass.config.language
 
-            # Get user from request
-            user = request.get("hass_user")
-            user_id = data.get("user_id") or (user.id if user else "default_user")
+            # Always the authenticated HA user: a body user_id would let one
+            # user read another user's memories.
+            user_id = resolve_request_user_id(request.get("hass_user"))
 
             # Extract HA token from Authorization header for downstream API calls
             ha_token = ""
@@ -681,6 +692,7 @@ class HGAChatView(HomeAssistantView):
                     ha_api_prompt=pushed_api_prompt,
                     prior_native_exchanges=prior_exchanges,
                     messages=messages,
+                    language=app_language,
                 )
 
                 _LOGGER.info(
@@ -704,16 +716,107 @@ class HGAChatView(HomeAssistantView):
             return web.json_response({"error": str(e)}, status=500)
 
 
+_UPSERT_STATUS = {
+    "conflict": 409,
+    "not_found": 404,
+    "invalid": 422,
+    "write_failed": 500,
+    "reload_failed": 500,
+}
+
+
+def _upsert_response(result: dict[str, Any], ok_status: int) -> web.Response:
+    """Map an ``upsert_automation`` result to an HTTP response."""
+    if result.get("success"):
+        return web.json_response(result["data"], status=ok_status)
+    code = result.get("code") or "write_failed"
+    return web.json_response(
+        {"error": result.get("error", "unknown error"), "code": code},
+        status=_UPSERT_STATUS.get(code, 500),
+    )
+
+
+async def _read_automation_body(
+    request: web.Request,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Return ``(body, automation)``, or None if the body is malformed."""
+    try:
+        body = await request.json()
+    except Exception:
+        return None
+    automation = body.get("automation") if isinstance(body, dict) else None
+    return (body, automation) if isinstance(automation, dict) else None
+
+
+class HGAAutomationCollectionView(HomeAssistantView):
+    """List automations (GET) and create one (POST)."""
+
+    url = "/api/hga/automation"
+    name = "api:hga:automation_collection"
+    requires_auth = False  # gated by _is_privileged
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        """Initialize the view."""
+        self._hass = hass
+
+    async def get(self, request: web.Request) -> web.Response:
+        """List all automations with their concurrency hash."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        try:
+            automations = await read_automations_strict(self._hass)
+            items = []
+            for auto in automations:
+                if not isinstance(auto, dict):
+                    continue
+                try:
+                    digest = config_hash(auto)
+                except TypeError:
+                    # e.g. an unquoted `on:` key beside string keys
+                    digest = None
+                items.append({"config": auto, "hash": digest})
+            # default=str like config_hash: hand-written YAML can hold real dates.
+            # allow_nan=False: NaN would give a body no JSON parser accepts.
+            text = json.dumps({"automations": items}, default=str, allow_nan=False)
+        except Exception as e:
+            _LOGGER.exception("Failed to list automations")
+            return web.json_response({"error": str(e), "code": "read_failed"}, status=500)
+        return web.json_response(text=text)
+
+    async def post(self, request: web.Request) -> web.Response:
+        """Create an automation with a server-generated id."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        parsed = await _read_automation_body(request)
+        if parsed is None:
+            return web.json_response(
+                {"error": "body must contain an automation mapping", "code": "invalid"},
+                status=422,
+            )
+        _, automation = parsed
+        automation = {**automation, "id": uuid4().hex}
+        try:
+            result = await upsert_automation(self._hass, {"automation": automation})
+        except Exception as e:
+            _LOGGER.exception("Failed to create automation")
+            return web.json_response({"error": str(e), "code": "write_failed"}, status=500)
+        return _upsert_response(result, 201)
+
+
 class HGAAutomationView(HomeAssistantView):
     """Endpoint to get or delete an automation by ID.
 
     GET: Returns automation config (alias, description, triggers, etc.)
-    DELETE: Removes automation from automations.yaml
+    DELETE: Removes automation from automations.yaml (admin only)
+
+    requires_auth is True: HA answers 401 to a request without a valid token, and
+    counts it as a failed login. GET is open to any logged-in user (the app reads
+    it with the person's own token); DELETE adds the admin gate.
     """
 
     url = "/api/hga/automation/{automation_id}"
     name = "api:hga:automation"
-    requires_auth = False
+    requires_auth = True
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
@@ -728,14 +831,47 @@ class HGAAutomationView(HomeAssistantView):
             automations = await _read_automations_file(self._hass)
             for auto in automations:
                 if auto.get("id") == automation_id:
-                    return web.json_response(auto)
+                    # default=str like the list route: hand-written YAML can
+                    # hold real dates, which json.dumps refuses.
+                    return web.json_response(text=json.dumps(auto, default=str))
             return web.json_response({"error": "Automation not found"}, status=404)
         except Exception as e:
             _LOGGER.exception("Failed to get automation %s", automation_id)
             return web.json_response({"error": str(e)}, status=500)
 
+    async def post(self, request: web.Request, automation_id: str) -> web.Response:
+        """Replace an existing automation (optimistic concurrency via if_match)."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        parsed = await _read_automation_body(request)
+        if parsed is None:
+            return web.json_response(
+                {"error": "body must contain an automation mapping", "code": "invalid"},
+                status=422,
+            )
+        body, automation = parsed
+        if_match = body.get("if_match")
+        if if_match is not None and not isinstance(if_match, str):
+            return web.json_response(
+                {"error": "if_match must be a string", "code": "invalid"}, status=422
+            )
+        args: dict[str, Any] = {
+            "automation": {**automation, "id": automation_id},
+            "must_exist": True,
+        }
+        if if_match is not None:
+            args["if_match"] = if_match
+        try:
+            result = await upsert_automation(self._hass, args)
+        except Exception as e:
+            _LOGGER.exception("Failed to update automation %s", automation_id)
+            return web.json_response({"error": str(e), "code": "write_failed"}, status=500)
+        return _upsert_response(result, 200)
+
     async def delete(self, request: web.Request, automation_id: str) -> web.Response:
         """Delete an automation by ID."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
         if not automation_id:
             return web.json_response({"error": "automation_id is required"}, status=400)
 
@@ -769,7 +905,7 @@ class HGATimerCleanupView(HomeAssistantView):
 
     url = "/api/hga/timer_cleanup"
     name = "api:hga:timer_cleanup"
-    requires_auth = False  # Internal network only (add-on)
+    requires_auth = True  # HA answers 401; the admin gate is in post()
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
@@ -777,6 +913,8 @@ class HGATimerCleanupView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Clean up orphaned timer automations."""
+        if not _is_privileged(request):
+            return web.json_response({"error": "forbidden"}, status=403)
         try:
             result = await _cleanup_orphaned_timer_automations(self._hass)
             _LOGGER.info("Timer cleanup result: %s", result)
@@ -851,6 +989,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     hass.http.register_view(HGAToolsView(hass, instance_id, instance_secret))
     _LOGGER.info("Registered tools endpoint at /api/hga/tools")
 
+    # Tells the app whether the chat can answer (add-on has an LLM key).
+    # Before the health check, which can take 120 s: until this exists the app
+    # gets a 404 and takes this house for one with an old integration. Until
+    # runtime_data is stored below, the view answers null.
+    hass.http.register_view(HGACapabilitiesView(hass, DOMAIN))
+    _LOGGER.info("Registered capabilities endpoint at /api/hga/capabilities")
+
     # Verify add-on is reachable (for HTTP conversation mode)
     addon_reachable = await addon_client.health_check()
     if not addon_reachable:
@@ -886,6 +1031,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     _LOGGER.info("Registered timer cleanup endpoint at /api/hga/timer_cleanup")
 
     # Register automation delete endpoint
+    hass.http.register_view(HGAAutomationCollectionView(hass))
     hass.http.register_view(HGAAutomationView(hass))
     _LOGGER.info("Registered automation delete endpoint at /api/hga/automation/{id}")
 
@@ -934,8 +1080,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         _llm_api_sweeper(entry.runtime_data, sweep_interval),
         name="hga_llm_api_sweeper",
     )
-    entry.async_on_unload(sweep_task.cancel)
+    # Wrap the cancel in a callback that returns None. Task.cancel() returns a
+    # bool, and HA schedules any non-None on-unload return value as a task —
+    # on HA 2025.12+ that raises "a coroutine was expected, got True".
+    @callback
+    def _cancel_sweeper() -> None:
+        sweep_task.cancel()
+
+    entry.async_on_unload(_cancel_sweeper)
     _LOGGER.info("Started llm_api sweeper (interval=%ds)", sweep_interval)
+
+    # Reload the entry when options change (e.g. the add-on URL is edited in the
+    # Configure dialog) so the AddonClient is rebuilt with the new value.
+    # Without this, saved option changes never take effect until a manual reload
+    # or HA restart.
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     # Initialize notification sensors for Flutter app (non-admin users can subscribe to state_changed)
     hass.states.async_set("sensor.nexx_automations_updated", "initialized", {"reason": "startup"})

@@ -1,0 +1,63 @@
+blueprint:
+  name: Nexx Integration — Auto-update
+  description: >
+    Opt-in automatic updates for the Nexx Integration installed via HACS.
+
+    At a time you choose, if HACS reports an update is available for the
+    integration, this installs it and restarts Home Assistant so the new code
+    loads.
+
+    Off until you create an automation from it. There is NO automatic rollback
+    for in-Core integrations — if an update misbehaves you reinstall the
+    previous version manually in HACS. Pick a quiet window (e.g. early morning)
+    so the restart is unobtrusive.
+  domain: automation
+  source_url: https://github.com/Nexxteq/nexx-integration/blob/main/blueprints/automation/nexx_integration_autoupdate.yaml
+  input:
+    update_entity:
+      name: Update entity
+      description: >
+        The HACS update entity for Nexx Integration (its name contains
+        "Nexx Integration"; the entity id is usually
+        update.nexx_integration_update).
+      selector:
+        entity:
+          filter:
+            - domain: update
+    update_time:
+      name: Update time
+      description: Time of day to check for and apply an available update.
+      default: "04:00:00"
+      selector:
+        time: {}
+    restart_delay:
+      name: Delay before restart
+      description: >
+        How long to wait after starting the install before restarting Home
+        Assistant, giving the download time to finish.
+      default: 60
+      selector:
+        number:
+          min: 10
+          max: 600
+          unit_of_measurement: seconds
+          mode: slider
+
+mode: single
+
+trigger:
+  - platform: time
+    at: !input update_time
+
+condition:
+  - condition: state
+    entity_id: !input update_entity
+    state: "on"
+
+action:
+  - service: update.install
+    target:
+      entity_id: !input update_entity
+  - delay:
+      seconds: !input restart_delay
+  - service: homeassistant.restart

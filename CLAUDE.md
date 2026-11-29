@@ -6,7 +6,7 @@ Nexxteq is a smart home system built on Home Assistant, spanning 4 repositories:
 
 - **nexxteq-api** — Node.js/Fastify REST API add-on. Per-user database (SQLite/Drizzle) for scenes, favorites, rooms, devices, FCM tokens. Port 3000.
 - **nexxteq-mobile** — Flutter mobile app. Riverpod state, GoRouter navigation, OAuth2 auth. Controls devices, manages scenes, AI chat/voice.
-- **nexxteq-addon** — Python/FastAPI add-on. Nexx Integration (HGA) — AI conversation engine using LangChain/LangGraph. Text (HTTP) and voice (LiveKit). Port 5001.
+- **nexxteq-addon** — Python/FastAPI add-on. Nexx Integration (HGA) — AI conversation engine (imperative loop, no LangGraph). Text (HTTP) and voice (LiveKit). Port 5001.
 - **nexxteq-integration** — HA custom integration (`nexx_integration`). Bridges HA APIs with HGA add-on. Tool routing, automation management, voice session JWT.
 
 All components run on/connect to a Home Assistant OS instance. The mobile app communicates with HA Core (OAuth2, WebSocket, REST), the Nexx API (CRUD), and the Integration (chat/voice). The Integration forwards AI requests to the Add-on, which calls back for tool execution.
@@ -34,13 +34,22 @@ nexxteq-integration/
 ├── config_flow.py           # Config + Options flow. Validates add-on URL, LiveKit settings
 ├── conversation.py          # DEPRECATED conversation entity. Use /api/hga/chat instead
 ├── const.py                 # Constants: DOMAIN, config keys, defaults, signals
+├── native_intent.py         # Native intent resolution via HA's built-in conversation agent
+├── floor_context.py         # Floor/area context injection for the Assist api_prompt
+├── floor_plan.py            # Pure floor-map rendering (no HA imports)
+├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
+├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
+├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
 ├── manifest.json            # Integration metadata. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api
 ├── translations/
 │   └── en.json              # UI strings for config/options flow
+├── tests/                   # Pure-Python tests (identity, exposure/floor plan, tool schema, config flow)
 └── core/
     ├── __init__.py           # Exports AddonClient, HGAData
-    ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, analyze_image, upsert_memory)
-    ├── ha_primitives.py      # 8 HA primitive operations (call_service, get_states, read/write automations, etc.)
+    ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, analyze_image; upsert_memory is dead)
+    ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
+    ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
+    ├── ha_primitives.py      # 9 HA primitive operations (call_service, get_states, read/write/upsert automations, etc.)
     ├── runtime.py            # HGAData dataclass. Per-conversation LLM API registry
     └── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
 ```
@@ -53,6 +62,7 @@ nexxteq-integration/
 ```
 Flutter app
   → POST /api/hga/chat (HA auth required)
+    → user_id = authenticated HA user (body user_id is ignored)
     → Integration registers LLM API for conversation_id
     → Integration forwards to add-on POST /api/conversation
       → Add-on uses pushed tools from request (or fetches from GET /api/hga/tools)
@@ -68,25 +78,31 @@ Flutter app
 Flutter app
   → POST /api/hga/voice/session (HA auth required)
     → Integration registers LLM API for conversation_id
+    → Integration stores the caller's HA token server-side (never in the JWT:
+      JWTs are signed, not encrypted)
     → Integration generates LiveKit JWT with:
-        - thread_id, user_id, ha_token
+        - thread_id, user_id (authenticated HA user)
         - instance_id + instance_sig (HMAC-SHA256 proof of origin)
     → Integration returns { livekit_url, token, room_name, conversation_id }
   → Client joins LiveKit room with token
-  → LiveKit worker (add-on) uses same tool callback flow as chat
+  → LiveKit worker (add-on) fetches the HA token from
+    GET /api/hga/voice/session/{conversation_id}/credentials (admin/Supervisor only)
+  → LiveKit worker uses same tool callback flow as chat
 ```
 
 ### Tool Callback Routing
 ```
 Add-on POST /api/hga/tool_callback/{conversation_id}
-  → { tool_name, tool_args, ha_token }
+  → { tool_name, tool_args }   (caller must pass _is_privileged; the user's
+     ha_token is looked up server-side from the session store, never trusted from the body)
 
 HA Primitives (thin operations, no business logic):
   - _call_service            → hass.services.async_call (any HA service)
   - _get_states              → hass.states.get / async_all
-  - _read_automations_file   → reads automations.yaml, returns raw list
+  - _read_automations_file   → reads automations.yaml, returns the raw list and each entry's hash
   - _write_and_reload_automations → validates, writes file, reloads
   - _delete_automation_entry → removes automation by ID, reloads
+  - _upsert_automation       → creates or replaces one entry under the shared write lock, with optional if_match
   - _set_sensor_state        → hass.states.async_set (notification sensors)
   - _query_history           → recorder significant states query (raw data)
   - _get_camera_image        → camera.async_get_image → base64
@@ -107,12 +123,15 @@ Business logic tools (orchestrated in add-on, call primitives above):
 ## Cross-Repo Integration
 
 ### Add-on (nexxteq-addon)
-- `AddonClient` calls add-on HTTP API at configured URL (default `http://localhost:5001`)
-- Endpoints called: `/api/conversation`, `/api/health`, `/api/analyze_image`, `/api/upsert_memory`
+- `AddonClient` calls add-on HTTP API at configured URL (default `http://local-nexx_conversation:5001`, the Supervisor-internal hostname)
+- Endpoints called: `/api/conversation`, `/api/health`, `/api/analyze_image`. (`AddonClient.upsert_memory` still exists but the add-on removed `/api/upsert_memory`; the add-on's LLM memory now lives in its own `remember`/`forget` tools.)
+- The `user_id` sent to `/api/conversation` and put in voice JWT metadata **scopes per-user LLM memories in the add-on**, so it must always be the authenticated HA user (`core/identity.py`). Never take it from the request body.
+- `/api/conversation` also gets the user's `language`: `/api/hga/chat` sends only the app's (body `language`, text only, via `core/addon_client.body_language`; HA's configured language is just the LLM-context fallback); `conversation.py` sends `user_input.language`. The add-on's Jev router asks HA's intent engine in that language. Omitted when empty or not text (the add-on then uses `en`, like voice). Tested in `tests/test_addon_language.py`.
 - Integration pushes tools with text conversation requests; add-on also pulls from `GET /api/hga/tools` (voice sessions, cache refresh)
 - Add-on calls HA primitives via `POST /api/hga/tool_callback/{conversation_id}`
 
 ### Mobile App (nexxteq-mobile)
+- App calls `GET /api/hga/capabilities` (any logged-in user) to learn if the chat can answer (`chat_available`); it comes from the add-on's `/api/health`, `null` when unknown. Tested in `tests/test_capabilities.py`
 - App calls `POST /api/hga/chat` for text conversations (HA Bearer token auth)
 - App calls `POST /api/hga/voice/session` for voice sessions (returns LiveKit connection details)
 - App subscribes to `sensor.nexx_automations_updated` and `sensor.nexx_scenes_updated` via HA WebSocket for real-time sync
@@ -161,18 +180,33 @@ Business logic tools (orchestrated in add-on, call primitives above):
 
 ---
 
+### Request identity
+- `/api/hga/chat` and `/api/hga/voice/session` derive `user_id` from `request["hass_user"]` (`resolve_request_user_id`), falling back to `"default_user"` (the add-on treats that as anonymous: household memories only).
+- The deprecated `conversation.py` entity uses `user_input.context.user_id`; its `ha_token` is empty, so add-on tools that need the user's token fail on that path.
+
+### Privileged endpoints
+- `_is_privileged(request)` = the request is authenticated as an HA **admin** user. Supervisor proxies add-on calls as its admin service user, so this is the trust boundary for add-on-only endpoints (tool callback, voice credentials, instance secrets in `/api/hga/tools`). It cannot match the add-on's `SUPERVISOR_TOKEN` directly (Supervisor strips it).
+
+---
+
 ## API Endpoints
 
 All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 
 | Endpoint | Method | Auth | Handler Class | Purpose |
 |---|---|---|---|---|
-| `/api/hga/tools` | GET | Optional | `HGAToolsView` | Returns HA tool schemas + api_prompt. Instance credentials only with Bearer token. |
-| `/api/hga/tool_callback/{conversation_id}` | POST | No | `HGAToolCallbackView` | Receives tool calls from add-on, routes to internal handlers or HA LLM API. |
-| `/api/hga/chat` | POST | Yes | `HGAChatView` | Text chat endpoint for Flutter app. Registers LLM API, forwards to add-on, returns response. |
+| `/api/hga/tools` | GET | Optional | `HGAToolsView` | Returns HA tool schemas + api_prompt. Instance credentials only for privileged (admin) callers. |
+| `/api/hga/tool_callback/{conversation_id}` | POST | Privileged | `HGAToolCallbackView` | Receives tool calls from add-on, routes to internal handlers or HA LLM API. |
+| `/api/hga/voice/session/{conversation_id}/credentials` | GET | Privileged | `HGAVoiceCredentialsView` | Returns the stored HA token for a voice conversation (add-on worker only). |
+| `/api/hga/chat` | POST | Yes | `HGAChatView` | Text chat endpoint for Flutter app. `user_id` = authenticated HA user. Registers LLM API, forwards to add-on, returns response. |
+| `/api/hga/capabilities` | GET | Yes (any user, not admin-only) | `HGACapabilitiesView` | `{chat_available: true\|false\|null}` from the add-on's `/api/health` (`AddonClient.chat_available`, 5 s timeout; `null` = no usable answer). Read on every request. App hides the chat when false. |
 | `/api/hga/voice/session` | POST | Yes | `HGAVoiceSessionView` | Creates LiveKit voice session. Returns JWT, room name, LiveKit URL. |
-| `/api/hga/automation/{automation_id}` | DELETE | No | `HGADeleteAutomationView` | Deletes automation by ID from automations.yaml. |
-| `/api/hga/timer_cleanup` | POST | No | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
+| `/api/hga/automation` | GET | Privileged | `HGAAutomationCollectionView` | All entries of automations.yaml with their hashes, for the Nexx API. |
+| `/api/hga/automation` | POST | Privileged | `HGAAutomationCollectionView` | Creates an automation. Generates the id (`uuid4().hex`). Returns `{id, entity_id, hash}`, or `{error, code}`. |
+| `/api/hga/automation/{automation_id}` | GET | Yes | `HGAAutomationView` | Returns one raw entry. Any logged-in user: the app reads it with the person's own token. |
+| `/api/hga/automation/{automation_id}` | POST | Privileged | `HGAAutomationView` | Replaces an existing automation, with `if_match` (409, code `conflict`, if it changed meanwhile). POST because the Supervisor proxies only GET, POST and DELETE to `/core/api`. |
+| `/api/hga/automation/{automation_id}` | DELETE | Privileged | `HGAAutomationView` | Deletes automation by ID from automations.yaml. |
+| `/api/hga/timer_cleanup` | POST | Privileged | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
 
 ---
 
@@ -183,12 +217,14 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `__init__.py` | Main module. HTTP views, primitive dispatcher, timer cleanup event handler, setup/unload. |
 | `config_flow.py` | Config flow with add-on URL validation (`/api/health` check). Options flow for reconfiguration. LiveKit settings optional. |
 | `conversation.py` | DEPRECATED. Conversation entity implementing `AbstractConversationAgent`. Same flow as `/api/hga/chat` but via HA conversation API. |
-| `const.py` | Domain (`nexx_integration`), config keys, defaults (`http://localhost:5001`), signal names, instance isolation keys. |
-| `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `analyze_image`, `upsert_memory`. 120s timeout. |
-| `core/ha_primitives.py` | 8 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. |
+| `const.py` | Domain (`nexx_integration`), config keys, defaults (`http://local-nexx_conversation:5001`), signal names, instance isolation keys. |
+| `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `analyze_image`, `upsert_memory` (dead: endpoint removed in the add-on). 120s timeout. |
+| `core/identity.py` | `resolve_request_user_id(hass_user)` — the only place chat derives `user_id`. Tested in `tests/test_identity.py`. |
+| `core/automation_merge.py` | Pure helpers, no HA imports: replace or append an entry (`upsert_entry`), hash of its canonical JSON (`config_hash`), structural check before a write (`check_merge_integrity`), atomic write. |
+| `core/ha_primitives.py` | 9 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
-| `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, ha_token, instance_id, instance_sig. |
-| `manifest.json` | Integration metadata. Version 1.0.0. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
+| `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
+| `manifest.json` | Integration metadata. Version 1.2.0. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
 
 ---
 
@@ -198,7 +234,7 @@ Stored in HA config entry (data + options):
 
 | Key | Required | Default | Description |
 |---|---|---|---|
-| `addon_url` | Yes | `http://localhost:5001` | HGA add-on base URL |
+| `addon_url` | Yes | `http://local-nexx_conversation:5001` | HGA add-on base URL |
 | `llm_hass_api` | Yes | `assist` | Which HA LLM API to use for tool schemas |
 | `livekit_url` | No | — | LiveKit server WebSocket URL (enables voice mode) |
 | `livekit_api_key` | No | — | LiveKit project API key |
@@ -212,9 +248,9 @@ Stored in HA config entry (data + options):
 
 - The integration runs inside Home Assistant as a custom component under `custom_components/nexx_integration/`
 - Python version follows HA Core requirements
-- No tests in this repository currently
+- Tests in `tests/` are pure Python. pytest can't collect from the repo root (root `__init__.py` imports HA), so run them directly, e.g. `.venv/bin/python tests/test_identity.py`
 - `conversation.py` is kept for backward compatibility but should not be used for new features; use `/api/hga/chat` instead
-- Tool callback endpoint (`/api/hga/tool_callback`) does not require HA auth — the add-on authenticates internally
+- Tool callback endpoint (`/api/hga/tool_callback`) has `requires_auth = False` but checks `_is_privileged` manually (admin / Supervisor)
 - Automation validation uses HA internal API `_async_validate_config_item` (prefixed underscore = private API, may break on HA updates)
 - All business logic tools (timers, automations, history) are orchestrated in the add-on; the integration only provides raw HA primitives
 - Standard callback response format: `{"success": true, "data": {...}}` or `{"success": false, "error": "..."}`

@@ -1,0 +1,6 @@
+resync_exposure:
+  name: Resync exposure
+  description: >-
+    Re-evaluate which entities are exposed to the Nexx assistant based on the
+    nexxteq_expose label. Runs automatically on entity/label registry changes;
+    call this to force an immediate resync.
