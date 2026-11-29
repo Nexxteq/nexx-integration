@@ -1,0 +1,43 @@
+Nexx Integration License
+Copyright (c) 2026 Nexxteq. All rights reserved.
+
+1. Definitions
+   "Software" means the source code, configuration, and documentation in this
+   repository. "Nexx System" means the Nexxteq smart-home platform, including
+   its Home Assistant add-ons and hosted services.
+
+2. Grant
+   Permission is granted to any person obtaining a copy of the Software to
+   download, install, and run it within a Home Assistant installation for the
+   sole purpose of connecting to and using the Nexx System. This includes
+   installation and updates via the Home Assistant Community Store (HACS).
+
+3. Restrictions
+   Except as permitted in Section 2, you may NOT, without prior written
+   permission from Nexxteq:
+   (a) copy, redistribute, publish, sublicense, sell, or host the Software or
+       any derivative of it;
+   (b) modify, adapt, translate, or create derivative works for distribution;
+   (c) remove or alter any copyright, trademark, or attribution notices;
+   (d) use the Software to build, train, or operate a competing product or
+       service.
+   Local modification for your own personal use is permitted; redistribution of
+   any modified copy is not.
+
+4. Reservation of Rights
+   All rights not expressly granted are reserved by Nexxteq. No trademark,
+   patent, or other intellectual-property license is granted except the limited
+   use right in Section 2.
+
+5. No Warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+6. Limitation of Liability
+   IN NO EVENT SHALL NEXXTEQ BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+   LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+
+7. Termination
+   This license terminates automatically if you breach any term. On termination
+   you must cease use and remove all copies.
