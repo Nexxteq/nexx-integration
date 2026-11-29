@@ -22,7 +22,7 @@ import sys
 import types
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration"
 
 
 def _install_ha_stubs() -> None:
@@ -176,7 +176,11 @@ def test_options_flow_creates_entry_when_addon_unreachable():
         entry = sys.modules["homeassistant.config_entries"].ConfigEntry(
             data={"addon_url": "http://local-nexx-conversation:5001"}
         )
-        flow = config_flow.HomeGenerativeAgentOptionsFlow(entry)
+        # HA's OptionsFlow takes no constructor args since 2024.11; it provides
+        # `config_entry` as a read-only property. Mirror that: construct bare and
+        # let the flow read config_entry (a plain attr on the stub base).
+        flow = config_flow.HomeGenerativeAgentOptionsFlow()
+        flow.config_entry = entry
         flow.hass = object()
         result = asyncio.run(flow.async_step_init({"addon_url": "http://elsewhere:5001"}))
     finally:

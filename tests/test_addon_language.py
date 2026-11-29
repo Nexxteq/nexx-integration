@@ -14,7 +14,7 @@ import importlib.util
 import re
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent.parent / "custom_components" / "nexx_integration"
 
 
 def _load():
