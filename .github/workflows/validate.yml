@@ -23,10 +23,14 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # nexx_integration is not in the home-assistant/brands repo (this is a
-          # custom HACS repository, not a default-store submission), so skip the
-          # brands check. Remove this if the integration is ever added to brands.
-          ignore: brands
+          # This is a custom HACS repository (install-by-URL), not a default-store
+          # submission, so the default-store-only checks are skipped:
+          #   - brands:  nexx_integration is not in home-assistant/brands.
+          #   - license: the repo ships a proprietary license; HACS only accepts
+          #              SPDX-recognized licenses, which a custom one is not.
+          # Remove these ignores if the integration is ever submitted to the
+          # default HACS store (would require a brands PR + an SPDX license).
+          ignore: brands license
 
   tests:
     name: pytest
