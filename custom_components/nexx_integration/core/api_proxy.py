@@ -9,6 +9,7 @@ the add-on, which treats the API as its single source of truth.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -41,6 +42,14 @@ _HOP_BY_HOP: frozenset[str] = frozenset(
         "content-length",
     }
 )
+
+# Upstream RESPONSE headers that must be dropped on top of the hop-by-hop set:
+# aiohttp auto-decompresses the body, so re-advertising the original encoding or
+# length would misframe the already-decoded bytes we stream back.
+_DROP_RESPONSE_HEADERS: frozenset[str] = _HOP_BY_HOP | {
+    "content-encoding",
+    "content-length",
+}
 
 _CHUNK = 65536
 _TIMEOUT_S = 300
@@ -83,13 +92,16 @@ class NexxApiProxyView(HomeAssistantView):
         """Stream the request to the add-on and the response back."""
         method, url, headers, params = self._build_upstream_call(request)
         session = async_get_clientsession(self._hass)
+        # Only forward a streamed body when the request actually has one;
+        # otherwise aiohttp would send a pointless chunked empty body.
+        body = request.content.iter_chunked(_CHUNK) if request.can_read_body else None
         try:
             upstream = await session.request(
                 method,
                 url,
                 headers=headers,
                 params=params,
-                data=request.content.iter_chunked(_CHUNK),
+                data=body,
                 timeout=aiohttp.ClientTimeout(total=_TIMEOUT_S),
                 allow_redirects=False,
             )
@@ -98,17 +110,28 @@ class NexxApiProxyView(HomeAssistantView):
             _LOGGER.warning("Nexx API proxy: upstream unreachable")
             return web.json_response({"error": "Nexx API unreachable"}, status=502)
 
-        resp_headers = {}
-        content_type = upstream.headers.get("Content-Type")
-        if content_type:
-            resp_headers["Content-Type"] = content_type
+        # Forward every upstream response header except hop-by-hop ones and the
+        # framing headers aiohttp already recomputed for the decoded body.
+        resp_headers = {
+            name: value
+            for name, value in upstream.headers.items()
+            if name.lower() not in _DROP_RESPONSE_HEADERS
+        }
         response = web.StreamResponse(status=upstream.status, headers=resp_headers)
         await response.prepare(request)
+        disconnected = False
         try:
             async for chunk in upstream.content.iter_chunked(_CHUNK):
                 await response.write(chunk)
+        except (ConnectionResetError, asyncio.CancelledError):
+            # Client went away mid-stream: close (don't drain) the upstream so
+            # we don't pull the rest of a large aborted response into the pool.
+            disconnected = True
+            upstream.close()
+            raise
         finally:
-            upstream.release()
+            if not disconnected:
+                upstream.release()
         await response.write_eof()
         return response
 
@@ -126,4 +149,16 @@ class NexxApiProxyView(HomeAssistantView):
 
     async def delete(self, request: web.Request, path: str) -> web.StreamResponse:
         """Proxy a DELETE."""
+        return await self._proxy(request)
+
+    async def patch(self, request: web.Request, path: str) -> web.StreamResponse:
+        """Proxy a PATCH."""
+        return await self._proxy(request)
+
+    async def head(self, request: web.Request, path: str) -> web.StreamResponse:
+        """Proxy a HEAD (let the upstream decide if it supports it)."""
+        return await self._proxy(request)
+
+    async def options(self, request: web.Request, path: str) -> web.StreamResponse:
+        """Proxy an OPTIONS (let the upstream decide if it supports it)."""
         return await self._proxy(request)

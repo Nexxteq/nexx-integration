@@ -80,9 +80,14 @@ class _FakeUpstreamResponse:
         self.status = status
         self.headers = headers or {"Content-Type": "application/json"}
         self.content = _FakeUpstreamContent(list(chunks))
+        self.released = False
+        self.closed = False
 
-    def release(self):  # pragma: no cover - defensive
-        pass
+    def release(self):
+        self.released = True
+
+    def close(self):
+        self.closed = True
 
 
 class _RecordingSession:
@@ -105,8 +110,67 @@ class _FakeHass:
         self._session = session
 
 
+class _RecordingWriter:
+    """Captures everything the view streams back to the client."""
+
+    def __init__(self):
+        self.body = b""
+        self.length = None
+
+    async def write_headers(self, status_line, headers):
+        pass
+
+    def send_headers(self):
+        pass
+
+    def enable_chunking(self):
+        pass
+
+    def enable_compression(self, *_a, **_k):
+        pass
+
+    async def write(self, data, *_a, **_k):
+        self.body += bytes(data)
+
+    async def write_eof(self, data=b""):
+        self.body += bytes(data)
+
+    @property
+    def output_size(self):
+        return len(self.body)
+
+
+def _mk_request(method, target, headers=None, match_path="", body=b"", writer=None):
+    """Build a mocked aiohttp request, optionally with a readable body."""
+    payload = None
+    if body:
+        protocol = types.SimpleNamespace(
+            _reading_paused=False,
+            resume_reading=lambda *a, **k: None,
+            pause_reading=lambda *a, **k: None,
+        )
+        payload = aiohttp.streams.StreamReader(
+            protocol=protocol,
+            limit=2 ** 16,
+            loop=asyncio.get_event_loop(),
+        )
+        payload.feed_data(body)
+        payload.feed_eof()
+    kwargs = {"headers": headers or {}, "match_info": {"path": match_path}}
+    if payload is not None:
+        kwargs["payload"] = payload
+    req = make_mocked_request(method, target, **kwargs)
+    if writer is not None:
+        req._payload_writer = writer
+    return req
+
+
 def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
 
 
 def test_build_upstream_call_forwards_method_path_query_and_auth():
@@ -140,21 +204,31 @@ def test_build_upstream_call_forwards_method_path_query_and_auth():
     assert "Connection" not in headers
 
 
-def test_proxy_returns_upstream_status_and_forwards_call():
-    session = _RecordingSession(
-        response=_FakeUpstreamResponse(status=201, chunks=(b"{}",))
-    )
+def test_proxy_returns_upstream_status_and_body_and_forwards_call():
+    upstream = _FakeUpstreamResponse(status=201, chunks=(b"{\"id\":", b"1}"))
+    session = _RecordingSession(response=upstream)
     view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://eba3886d-nexx-api:3000")
-    req = make_mocked_request(
-        "GET",
-        "/api/nexx_api/api/scenes?x=1",
-        headers={"Authorization": "Bearer t"},
-        match_info={"path": "api/scenes"},
-    )
+    writer = _RecordingWriter()
 
-    resp = _run(view._proxy(req))
+    async def run():
+        req = _mk_request(
+            "GET",
+            "/api/nexx_api/api/scenes?x=1",
+            headers={"Authorization": "Bearer t"},
+            match_path="api/scenes",
+            writer=writer,
+        )
+        return await view._proxy(req)
 
+    resp = _run(run())
+
+    # Status and body both reach the client.
     assert resp.status == 201
+    assert writer.body == b"{\"id\":1}"
+    # Upstream was released (clean completion), not closed.
+    assert upstream.released is True
+    assert upstream.closed is False
+
     assert len(session.calls) == 1
     call = session.calls[0]
     assert call["method"] == "GET"
@@ -162,6 +236,95 @@ def test_proxy_returns_upstream_status_and_forwards_call():
     assert call["params"] == "x=1"
     assert call["headers"]["Authorization"] == "Bearer t"
     assert call["allow_redirects"] is False
+    # GET with no body must not stream a chunked empty body.
+    assert call["data"] is None
+
+
+def test_proxy_streams_request_body_for_post():
+    session = _RecordingSession(response=_FakeUpstreamResponse())
+    view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://eba3886d-nexx-api:3000")
+
+    async def run():
+        req = _mk_request(
+            "POST",
+            "/api/nexx_api/api/scenes",
+            headers={"Authorization": "Bearer t", "Content-Type": "application/json"},
+            match_path="api/scenes",
+            body=b"{\"name\":\"hall\"}",
+            writer=_RecordingWriter(),
+        )
+        await view._proxy(req)
+        # Drain the forwarded body stream to confirm it carries the payload.
+        data = session.calls[0]["data"]
+        assert data is not None
+        return b"".join([chunk async for chunk in data])
+
+    forwarded = _run(run())
+    assert forwarded == b"{\"name\":\"hall\"}"
+
+
+def test_proxy_forwards_response_headers_but_drops_framing():
+    upstream = _FakeUpstreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "application/json",
+            "Location": "/api/scenes/1",
+            "ETag": "\"abc\"",
+            "Content-Encoding": "gzip",
+            "Content-Length": "999",
+            "Connection": "keep-alive",
+        },
+        chunks=(b"{}",),
+    )
+    session = _RecordingSession(response=upstream)
+    view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://eba3886d-nexx-api:3000")
+
+    async def run():
+        req = _mk_request(
+            "GET",
+            "/api/nexx_api/api/scenes/1",
+            headers={"Authorization": "Bearer t"},
+            match_path="api/scenes/1",
+            writer=_RecordingWriter(),
+        )
+        return await view._proxy(req)
+
+    resp = _run(run())
+
+    assert resp.status == 200
+    # Useful end-to-end headers forwarded.
+    assert resp.headers.get("Location") == "/api/scenes/1"
+    assert resp.headers.get("ETag") == "\"abc\""
+    assert resp.headers.get("Content-Type") == "application/json"
+    # Framing headers aiohttp recomputes for the decoded body must be dropped.
+    assert "Content-Encoding" not in resp.headers
+    # StreamResponse sets its own Content-Length/Transfer-Encoding; the
+    # upstream's stale value of 999 must never be carried over.
+    assert resp.headers.get("Content-Length") != "999"
+    # Hop-by-hop dropped.
+    assert "Connection" not in resp.headers
+
+
+def test_proxy_proxies_patch():
+    session = _RecordingSession(response=_FakeUpstreamResponse(status=200))
+    view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://eba3886d-nexx-api:3000")
+
+    async def run():
+        req = _mk_request(
+            "PATCH",
+            "/api/nexx_api/api/scenes/1",
+            headers={"Authorization": "Bearer t", "Content-Type": "application/json"},
+            match_path="api/scenes/1",
+            body=b"{\"on\":true}",
+            writer=_RecordingWriter(),
+        )
+        # Drive through the public verb handler, not _proxy directly.
+        return await view.patch(req, "api/scenes/1")
+
+    resp = _run(run())
+    assert resp.status == 200
+    assert session.calls[0]["method"] == "PATCH"
+    assert session.calls[0]["data"] is not None
 
 
 def test_proxy_returns_502_on_upstream_connection_error():
