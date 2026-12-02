@@ -6,6 +6,7 @@ import importlib.util
 import sys
 import types
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp.test_utils import make_mocked_request
@@ -342,3 +343,63 @@ def test_proxy_returns_502_on_upstream_connection_error():
     assert resp.status == 502
     # No internal URL leaked in the error body.
     assert b"nexx-api" not in resp.body
+
+
+# ---------------------------------------------------------------------------
+# SSRF / CRLF hardening: the catch-all {path:.*} capture must NEVER be able to
+# change the scheme or host of the upstream request, nor inject a header. These
+# pin the invariant for adversarial paths. If any of these FAIL it is a real
+# security finding, not a test to relax.
+# ---------------------------------------------------------------------------
+
+_SSRF_BASE = "http://eba3886d-nexx-api:3000"
+_SSRF_BASE_HOST = "eba3886d-nexx-api:3000"
+
+
+def _upstream_for_path(path):
+    """Run the forwarding helper for an adversarial captured path."""
+    session = _RecordingSession(response=_FakeUpstreamResponse())
+    view = api_proxy.NexxApiProxyView(_FakeHass(session), _SSRF_BASE)
+    req = make_mocked_request(
+        "GET",
+        "/api/nexx_api/x",
+        headers={"Authorization": "Bearer t"},
+        match_info={"path": path},
+    )
+    method, url, headers, params = view._build_upstream_call(req)
+    return url, headers
+
+
+def _assert_under_base(url):
+    """The resulting URL must still live under the fixed base host/scheme."""
+    assert url.startswith(_SSRF_BASE + "/"), url
+    split = urlsplit(url)
+    assert split.scheme == "http", url
+    assert split.netloc == _SSRF_BASE_HOST, url
+
+
+def test_ssrf_path_traversal_stays_under_base_host():
+    url, _headers = _upstream_for_path("../secret")
+    # `..` may appear in the path but must not change scheme/host.
+    _assert_under_base(url)
+
+
+def test_ssrf_encoded_slashes_stay_under_base_host():
+    url, _headers = _upstream_for_path("..%2f..%2fadmin")
+    _assert_under_base(url)
+
+
+def test_ssrf_absolute_url_is_treated_as_path_not_host():
+    url, _headers = _upstream_for_path("http://evil.example/x")
+    # The absolute-looking path is appended as a segment; host stays the base.
+    _assert_under_base(url)
+    assert "evil.example" not in urlsplit(url).netloc
+
+
+def test_ssrf_crlf_in_path_injects_no_header_and_keeps_host():
+    # Must build without raising, keep the host, and leak no header.
+    url, headers = _upstream_for_path("x%0d%0aInjected: 1")
+    _assert_under_base(url)
+    assert not any("injected" in name.lower() for name in headers), headers
+    # Only the forwarded end-to-end headers are present.
+    assert headers.get("Authorization") == "Bearer t"
