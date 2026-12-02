@@ -29,10 +29,13 @@ from .const import (
     CONF_LIVEKIT_API_KEY,
     CONF_LIVEKIT_API_SECRET,
     CONF_LIVEKIT_URL,
+    CONF_NEXX_API_URL,
     DEFAULT_ADDON_URL,
+    DEFAULT_NEXX_API_URL,
     DOMAIN,
 )
 from .core.addon_client import AddonClient, body_language
+from .core.api_proxy import NexxApiProxyView
 from .core.identity import resolve_request_user_id
 from .core.ha_primitives import (
     call_service,
@@ -1025,6 +1028,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # Register chat endpoint (direct API - bypasses HA conversation API)
     hass.http.register_view(HGAChatView(hass, entry.runtime_data))
     _LOGGER.info("Registered chat endpoint at /api/hga/chat")
+
+    # Register the Nexx API reverse proxy. The app reaches the Nexx API add-on
+    # only through here, over the single HA URL, so the -api subdomain is no
+    # longer needed and the API port stays private.
+    nexx_api_url = (
+        entry.options.get(CONF_NEXX_API_URL)
+        or entry.data.get(CONF_NEXX_API_URL, DEFAULT_NEXX_API_URL)
+    )
+    hass.http.register_view(NexxApiProxyView(hass, nexx_api_url))
+    _LOGGER.info("Registered Nexx API proxy -> %s", nexx_api_url)
 
     # Register timer cleanup endpoint
     hass.http.register_view(HGATimerCleanupView(hass))
