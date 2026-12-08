@@ -32,6 +32,7 @@ The config flow asks for:
 | Field | Required | Default | Notes |
 |-------|----------|---------|-------|
 | **Add-on URL** | yes | `http://eba3886d-nexx-conversation:5001` | The Conversation add-on's address. The default is the Supervisor DNS hostname when the add-on is installed from the `nexx-addons` store, and works unchanged on a normal install. Override only if you run the add-on elsewhere. |
+| **Nexx API URL** | no | `http://eba3886d-nexx-api:3000` | The Nexx API add-on's address, used by the API proxy (below). The default is the store's Supervisor hostname and works unchanged on a normal install. Override only if you run the API elsewhere. |
 | **Assist API** | no | `assist` | Which Home Assistant LLM API the agent may call. |
 | **LiveKit URL / key / secret** | no | — | Only for real-time voice. Leave blank for text-only. |
 
@@ -44,6 +45,21 @@ chat stays unavailable.
 All provider credentials (OpenAI, Deepgram, LiveKit, …) live in the **Nexx
 Conversation add-on's** configuration, not here. This integration only needs to
 know where the add-on is.
+
+## API access (single URL)
+
+The Nexx mobile app reaches the **Nexx API** add-on *through* this integration,
+at `<your-ha-url>/api/nexx_api/...`. Home Assistant authenticates the request
+and the integration forwards it to the API add-on on the internal Supervisor
+network. Consequences:
+
+- **You only expose Home Assistant.** Any method works — Nabu Casa, a
+  Cloudflare/your-own-domain reverse proxy, DuckDNS, or a plain LAN IP. There is
+  **no second `-api` subdomain** and the API add-on needs **no public port**.
+- **Works for every household member**, admin or not — it is a normally
+  authenticated HA endpoint.
+- If you previously exposed a `*-api.<domain>` hostname just for the API, you can
+  remove that tunnel/DNS once your app build uses the proxy.
 
 ## Auto-update (optional)
 

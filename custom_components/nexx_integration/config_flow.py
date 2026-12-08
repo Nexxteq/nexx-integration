@@ -25,7 +25,9 @@ from .const import (
     CONF_LIVEKIT_API_KEY,
     CONF_LIVEKIT_API_SECRET,
     CONF_LIVEKIT_URL,
+    CONF_NEXX_API_URL,
     DEFAULT_ADDON_URL,
+    DEFAULT_NEXX_API_URL,
     DOMAIN,
 )
 
@@ -90,6 +92,10 @@ class HomeGenerativeAgentSlimConfigFlow(
                 ): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.URL)
                 ),
+                vol.Optional(
+                    CONF_NEXX_API_URL,
+                    default=DEFAULT_NEXX_API_URL,
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
                 vol.Optional(
                     CONF_LLM_HASS_API, default="assist"
                 ): SelectSelector(
@@ -171,6 +177,10 @@ class HomeGenerativeAgentOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_ADDON_URL,
                     default=get_current(CONF_ADDON_URL, DEFAULT_ADDON_URL),
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+                vol.Optional(
+                    CONF_NEXX_API_URL,
+                    default=get_current(CONF_NEXX_API_URL, DEFAULT_NEXX_API_URL),
                 ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
                 vol.Optional(
                     CONF_LLM_HASS_API,

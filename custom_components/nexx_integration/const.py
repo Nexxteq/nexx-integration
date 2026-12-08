@@ -28,6 +28,15 @@ CONF_LIVEKIT_API_SECRET: Final[str] = "livekit_api_secret"
 # elsewhere override this via the add-on URL option.
 DEFAULT_ADDON_URL: Final[str] = "http://eba3886d-nexx-conversation:5001"
 
+# Configuration key + default for the Nexx API add-on. The app reaches the API
+# ONLY through this integration (the /api/nexx_api proxy view), never directly,
+# so any HA exposure method works and the API port is never public. The default
+# is the API add-on's deterministic Supervisor hostname when installed from the
+# public "nexx-addons" store (sha1 prefix "eba3886d", same scheme as the add-on
+# URL above). Override for non-store installs.
+CONF_NEXX_API_URL: Final[str] = "nexx_api_url"
+DEFAULT_NEXX_API_URL: Final[str] = "http://eba3886d-nexx-api:3000"
+
 # Signals for dispatcher (for future use with image/sensor platforms)
 SIGNAL_HGA_NEW_LATEST: Final[str] = "hga_new_latest"
 SIGNAL_HGA_RECOGNIZED: Final[str] = "hga_recognized"
