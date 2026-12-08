@@ -143,6 +143,20 @@ def test_default_addon_url_is_supervisor_dns_not_localhost():
     assert url == "http://eba3886d-nexx-conversation:5001", url
 
 
+def test_default_nexx_api_url_is_store_hostname():
+    """The Nexx API URL defaults to the public store's deterministic hostname.
+
+    Like the add-on URL, the Nexx API add-on is addressed via the Supervisor
+    DNS hostname of the public `nexx-addons` store (slug prefix `eba3886d`), so
+    the default targets `eba3886d-nexx-api`. A non-store deployment can override
+    it via the optional config/options field.
+    """
+    assert config_flow.CONF_NEXX_API_URL == "nexx_api_url"
+    assert (
+        config_flow.DEFAULT_NEXX_API_URL == "http://eba3886d-nexx-api:3000"
+    ), config_flow.DEFAULT_NEXX_API_URL
+
+
 def test_step_user_creates_entry_when_addon_unreachable():
     """The deadlock-breaker: an unreachable add-on must NOT block entry creation."""
     orig = config_flow._validate_addon_url

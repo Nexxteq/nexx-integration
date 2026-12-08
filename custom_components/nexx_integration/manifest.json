@@ -9,5 +9,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Nexxteq/nexx-integration/issues",
   "requirements": ["aiofiles>=23.0.0", "voluptuous-openapi>=0.0.5", "livekit-api>=0.7.0"],
-  "version": "1.5.0"
+  "version": "1.6.0"
 }
