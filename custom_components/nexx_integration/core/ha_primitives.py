@@ -13,14 +13,16 @@ import asyncio
 import base64
 import json
 import logging
-from datetime import date, datetime, timedelta
+import re
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from homeassistant.components import camera
+from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.automation.config import _async_validate_config_item
 from homeassistant.components.automation.const import DOMAIN as AUTOMATION_DOMAIN
 from homeassistant.components.recorder import history as recorder_history
@@ -39,6 +41,9 @@ from .automation_merge import (
     config_hash,
     upsert_entry,
 )
+
+if TYPE_CHECKING:
+    from homeassistant.core import Context
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,12 +91,29 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
+def _is_exposed(hass: HomeAssistant, entity_id: str) -> bool:
+    """True when the entity is exposed to the conversation assistant."""
+    # Imported here so the module (and tests that predate phase 0) still load
+    # where the exposed_entities component is not available.
+    from homeassistant.components.homeassistant.exposed_entities import (
+        async_should_expose,
+    )
+
+    try:
+        return bool(async_should_expose(hass, CONVERSATION_DOMAIN, entity_id))
+    except KeyError:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # 1. call_service — Call any HA service
 # ---------------------------------------------------------------------------
 
 async def call_service(
-    hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
+    hass: HomeAssistant,
+    tool_args: dict[str, Any],
+    ha_token: str = "",
+    context: Context | None = None,
 ) -> dict[str, Any]:
     """Call any HA service.
 
@@ -109,11 +131,49 @@ async def call_service(
 
     try:
         await hass.services.async_call(
-            domain, service, service_data, blocking=True
+            domain, service, service_data, blocking=True, context=context
         )
         return _success({"domain": domain, "service": service})
     except Exception as e:
         _LOGGER.exception("Error calling service %s.%s", domain, service)
+        return _error(str(e))
+
+
+async def process_intent(
+    hass: HomeAssistant,
+    tool_args: dict[str, Any],
+    ha_token: str = "",
+    context: Context | None = None,
+) -> dict[str, Any]:
+    """Run HA's built-in conversation agent as the conversation's user.
+
+    Same result body as POST /api/conversation/process, but the logbook and
+    recorder attribute the command to ``context`` instead of the Supervisor.
+
+    Args (in tool_args):
+        text: The command text
+        language: Optional language code (defaults to the HA config language)
+    """
+    # Imported lazily: tests that only install ha_stubs lack these names.
+    from homeassistant.components import conversation
+    from homeassistant.core import Context as HAContext
+
+    text = tool_args.get("text", "")
+    if not text:
+        return _error("text is required")
+
+    try:
+        result = await conversation.async_converse(
+            hass,
+            text,
+            conversation_id=None,
+            context=context if context is not None else HAContext(),
+            language=tool_args.get("language") or hass.config.language,
+            agent_id=conversation.HOME_ASSISTANT_AGENT,
+        )
+        return _success(_json_safe(result.as_dict()))
+    except Exception as e:
+        _LOGGER.exception("Error processing intent")
         return _error(str(e))
 
 
@@ -128,13 +188,17 @@ async def get_states(
 
     Args (in tool_args):
         entity_ids: List of entity IDs (optional — empty/missing = all states)
+        exposed_only: When True, only entities exposed to Assist are returned
     """
     entity_ids: list[str] = tool_args.get("entity_ids", [])
+    exposed_only = tool_args.get("exposed_only") is True
 
     try:
         if entity_ids:
             states = {}
             for entity_id in entity_ids:
+                if exposed_only and not _is_exposed(hass, entity_id):
+                    continue
                 state = hass.states.get(entity_id)
                 if state is not None:
                     states[entity_id] = {
@@ -147,6 +211,8 @@ async def get_states(
             all_states = hass.states.async_all()
             states = {}
             for state in all_states:
+                if exposed_only and not _is_exposed(hass, state.entity_id):
+                    continue
                 states[state.entity_id] = {
                     "state": state.state,
                     "attributes": _json_safe(dict(state.attributes)),
@@ -601,6 +667,55 @@ async def set_sensor_state(
 # 7. query_history — Query recorder for entity history
 # ---------------------------------------------------------------------------
 
+_END_OF_DAY_RE = re.compile(r"[T ](24):00(?::00(?:\.0+)?)?(?=$|Z|z|[+-]\d{2}:?\d{2}$)")
+
+
+def _parse_history_time(value: Any, tz: tzinfo) -> datetime | None:
+    """Parse an ISO 8601 string to an aware UTC datetime; naive means house-local."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    # End-of-day form "T24:00:00" (ISO 8601) is the next day at 00:00.
+    next_day = False
+    m = _END_OF_DAY_RE.search(text)
+    if m:
+        text = text[: m.start(1)] + "00" + text[m.end(1):]
+        next_day = True
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if next_day:
+        parsed = parsed + timedelta(days=1)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=tz)
+    return parsed.astimezone(timezone.utc)
+
+
+def _history_window(
+    tool_args: dict[str, Any], tz: tzinfo, now: datetime
+) -> tuple[datetime, datetime]:
+    """Return the (start, end) UTC window to query.
+
+    Uses start_time/end_time when both parse and start < end (end capped at
+    now). A window entirely in the future (start >= now) is empty (now, now).
+    Otherwise (missing/unparseable, or inverted with start < now) falls back to the last ``hours_back`` hours.
+    """
+    start = _parse_history_time(tool_args.get("start_time"), tz)
+    end = _parse_history_time(tool_args.get("end_time"), tz)
+    if start is not None and end is not None:
+        end = min(end, now)
+        if start < end:
+            return start, end
+        if start >= now:
+            # Window entirely in the future: nothing can have happened yet.
+            return now, now
+    hours_back = tool_args.get("hours_back", 24)
+    return now - timedelta(hours=hours_back), now
+
+
 async def query_history(
     hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
 ) -> dict[str, Any]:
@@ -609,16 +724,28 @@ async def query_history(
     Args (in tool_args):
         entity_ids: List of entity IDs to query
         hours_back: Number of hours of history (default 24)
+        start_time, end_time: optional ISO 8601 window; naive values are in the
+            house time zone. Used when both parse and start < end.
+
+    The effective window is returned as a top-level ``window`` key, outside
+    ``data``, whose shape stays {entity_id: [...]} for older add-ons.
     """
     entity_ids: list[str] = tool_args.get("entity_ids", [])
-    hours_back: int = tool_args.get("hours_back", 24)
 
     if not entity_ids:
         return _error("entity_ids is required")
 
-    now = dt_util.utcnow()
-    start_time = now - timedelta(hours=hours_back)
-    end_time = now
+    if not all(_is_exposed(hass, entity_id) for entity_id in entity_ids):
+        return _error("history not available for one or more requested entities")
+
+    time_zone = hass.config.time_zone
+    tz = dt_util.get_time_zone(time_zone) or timezone.utc
+    start_time, end_time = _history_window(tool_args, tz, dt_util.utcnow())
+    window = {
+        "start": start_time.astimezone(tz).isoformat(),
+        "end": end_time.astimezone(tz).isoformat(),
+        "time_zone": time_zone,
+    }
 
     try:
         with recorder_session_scope(hass=hass, read_only=True) as session:
@@ -641,7 +768,7 @@ async def query_history(
         return _error(str(e))
 
     if not result:
-        return _success({})
+        return {**_success({}), "window": window}
 
     # Convert to raw state change list per entity
     output: dict[str, list[dict[str, Any]]] = {}
@@ -656,7 +783,7 @@ async def query_history(
             })
         output[entity_id] = state_list
 
-    return _success(output)
+    return {**_success(output), "window": window}
 
 
 # ---------------------------------------------------------------------------
