@@ -227,7 +227,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `core/ha_primitives.py` | HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. `_call_service` and `_process_intent` run as the conversation's user. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
-| `manifest.json` | Integration metadata. Version 1.3.2. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
+| `manifest.json` | Integration metadata. Version 1.6.1. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
 
 ---
 
