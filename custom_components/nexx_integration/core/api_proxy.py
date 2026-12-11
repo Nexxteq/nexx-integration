@@ -94,7 +94,7 @@ class NexxApiProxyView(HomeAssistantView):
         session = async_get_clientsession(self._hass)
         # Only forward a streamed body when the request actually has one;
         # otherwise aiohttp would send a pointless chunked empty body.
-        body = request.content.iter_chunked(_CHUNK) if request.can_read_body else None
+        body = request.content.iter_chunked(_CHUNK) if request.body_exists else None
         try:
             upstream = await session.request(
                 method,
@@ -104,6 +104,12 @@ class NexxApiProxyView(HomeAssistantView):
                 data=body,
                 timeout=aiohttp.ClientTimeout(total=_TIMEOUT_S),
                 allow_redirects=False,
+                # Never synthesize a Content-Type. aiohttp injects
+                # application/octet-stream for a streamed body with no
+                # Content-Type; bodyless app requests (e.g. scene trigger) send
+                # none and Fastify then rejects octet-stream with 415. The
+                # forwarded Content-Type must be EXACTLY what the client sent.
+                skip_auto_headers=["Content-Type"],
             )
         except (aiohttp.ClientError, TimeoutError):
             # No request text and no internal URL in the response body.
