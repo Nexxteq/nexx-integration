@@ -262,6 +262,39 @@ def test_proxy_streams_request_body_for_post():
 
     forwarded = _run(run())
     assert forwarded == b"{\"name\":\"hall\"}"
+    # The client's Content-Type is forwarded unchanged.
+    call = session.calls[0]
+    assert call["headers"]["Content-Type"] == "application/json"
+    # And Content-Type auto-synthesis is always suppressed.
+    assert "Content-Type" in call["skip_auto_headers"]
+
+
+def test_proxy_bodyless_post_sends_no_body_and_no_content_type():
+    """Bodyless POST (e.g. scene trigger) must not gain an octet-stream type."""
+    session = _RecordingSession(response=_FakeUpstreamResponse())
+    view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://eba3886d-nexx-api:3000")
+
+    async def run():
+        req = _mk_request(
+            "POST",
+            "/api/nexx_api/api/scenes/42/trigger",
+            headers={"Authorization": "Bearer t"},  # no Content-Type, no body
+            match_path="api/scenes/42/trigger",
+            writer=_RecordingWriter(),
+        )
+        return await view._proxy(req)
+
+    resp = _run(run())
+    assert resp.status == 200
+
+    call = session.calls[0]
+    assert call["method"] == "POST"
+    # No body is streamed for a bodyless request.
+    assert call["data"] is None
+    # aiohttp's Content-Type auto-synthesis is suppressed...
+    assert "Content-Type" in call["skip_auto_headers"]
+    # ...and no Content-Type (least of all octet-stream) is forwarded.
+    assert not any(name.lower() == "content-type" for name in call["headers"])
 
 
 def test_proxy_forwards_response_headers_but_drops_framing():
