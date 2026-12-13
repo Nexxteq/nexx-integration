@@ -7,7 +7,7 @@ Nexxteq is a smart home system built on Home Assistant, spanning 4 repositories:
 - **nexxteq-api** — Node.js/Fastify REST API add-on. Per-user database (SQLite/Drizzle) for scenes, favorites, rooms, devices, FCM tokens. Port 3000.
 - **nexxteq-mobile** — Flutter mobile app. Riverpod state, GoRouter navigation, OAuth2 auth. Controls devices, manages scenes, AI chat/voice.
 - **nexxteq-addon** — Python/FastAPI add-on. Nexx Integration (HGA) — AI conversation engine (imperative loop, no LangGraph). Text (HTTP) and voice (LiveKit). Port 5001.
-- **nexxteq-integration** — HA custom integration (`nexx_integration`). Bridges HA APIs with HGA add-on. Tool routing, automation management, voice session JWT.
+- **nexxteq-integration** — HA custom integration (`nexx_integration`). Bridges HA APIs with HGA add-on. Tool routing, automation management, voice session JWT. Distributed via HACS from the public repo (`custom_components/nexx_integration/`).
 
 All components run on/connect to a Home Assistant OS instance. The mobile app communicates with HA Core (OAuth2, WebSocket, REST), the Nexx API (CRUD), and the Integration (chat/voice). The Integration forwards AI requests to the Add-on, which calls back for tool execution.
 
@@ -32,7 +32,7 @@ Flat structure under `custom_components/nexx_integration/` (deployed) or repo ro
 nexxteq-integration/
 ├── __init__.py              # Main module. Setup, HTTP views, primitive dispatcher, cleanup
 ├── config_flow.py           # Config + Options flow. Validates add-on URL, LiveKit settings
-├── conversation.py          # DEPRECATED conversation entity. Use /api/hga/chat instead
+├── conversation.py          # Conversation entity. Deprecated for the mobile app (use /api/hga/chat); still a selectable HA Assist agent
 ├── const.py                 # Constants: DOMAIN, config keys, defaults, signals
 ├── native_intent.py         # Native intent resolution via HA's built-in conversation agent
 ├── floor_context.py         # Floor/area context injection for the Assist api_prompt
@@ -40,13 +40,14 @@ nexxteq-integration/
 ├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
 ├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
-├── manifest.json            # Integration metadata. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api
+├── manifest.json            # Integration metadata. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled)
 ├── translations/
 │   └── en.json              # UI strings for config/options flow
 ├── tests/                   # Pure-Python tests (identity, exposure/floor plan, tool schema, config flow)
 └── core/
     ├── __init__.py           # Exports AddonClient, HGAData
-    ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, analyze_image; upsert_memory is dead)
+    ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, chat_available)
+    ├── api_proxy.py          # NexxApiProxyView — authenticated streaming reverse-proxy to the Nexx API add-on
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
     ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
     ├── ha_primitives.py      # 9 HA primitive operations (call_service, get_states, read/write/upsert automations, etc.)
@@ -123,8 +124,8 @@ Business logic tools (orchestrated in add-on, call primitives above):
 ## Cross-Repo Integration
 
 ### Add-on (nexxteq-addon)
-- `AddonClient` calls add-on HTTP API at configured URL (default `http://local-nexx_conversation:5001`, the Supervisor-internal hostname)
-- Endpoints called: `/api/conversation`, `/api/health`, `/api/analyze_image`. (`AddonClient.upsert_memory` still exists but the add-on removed `/api/upsert_memory`; the add-on's LLM memory now lives in its own `remember`/`forget` tools.)
+- `AddonClient` calls add-on HTTP API at configured URL (default `http://eba3886d-nexx-conversation:5001`, the Supervisor-internal hostname)
+- Endpoints called: `/api/conversation`, `/api/health`. (The add-on's LLM memory lives in its own `remember`/`forget` tools, not an integration endpoint.)
 - The `user_id` sent to `/api/conversation` and put in voice JWT metadata **scopes per-user LLM memories in the add-on**, so it must always be the authenticated HA user (`core/identity.py`). Never take it from the request body.
 - `/api/conversation` also gets the user's `language`: `/api/hga/chat` sends only the app's (body `language`, text only, via `core/addon_client.body_language`; HA's configured language is just the LLM-context fallback); `conversation.py` sends `user_input.language`. The add-on's Jev router asks HA's intent engine in that language. Omitted when empty or not text (the add-on then uses `en`, like voice). Tested in `tests/test_addon_language.py`.
 - Integration pushes tools with text conversation requests; add-on also pulls from `GET /api/hga/tools` (voice sessions, cache refresh)
@@ -142,10 +143,11 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - Recorder: `recorder_history.get_significant_states_with_session` for entity history
 - Camera: `camera.async_get_image` for snapshots
 - Config entries: stores addon_url, LiveKit settings, instance_id, instance_secret
-- Conversation platform: deprecated `HGAConversationEntity` for backward compatibility
+- Conversation platform: `HGAConversationEntity` — deprecated for the mobile app's chat path (use `/api/hga/chat`), but still registered (`conversation.py` `async_setup_entry`) and selectable as an HA Assist conversation agent (e.g. a Home Assistant Voice device can route through it)
 
 ### Nexx API (nexxteq-api)
 - Scene changes from add-on trigger `_set_sensor_state` primitive to update `sensor.nexx_scenes_updated`
+- **API proxy** (`core/api_proxy.py::NexxApiProxyView`, `requires_auth = True`): an authenticated streaming reverse-proxy at `/api/nexx_api/{path:.*}`. The mobile app reaches the Nexx API through this single HA URL instead of a `*-api` subdomain — so the API port is never public. It strips hop-by-hop headers, forwards the caller's `Authorization` verbatim, streams both directions, and returns 502 on an upstream error. Upstream base URL from `nexx_api_url` config (default `http://eba3886d-nexx-api:3000`). Registered in `__init__.py` `async_setup_entry` via `hass.http.register_view(NexxApiProxyView(hass, nexx_api_url))`.
 
 ---
 
@@ -207,6 +209,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `/api/hga/automation/{automation_id}` | POST | Privileged | `HGAAutomationView` | Replaces an existing automation, with `if_match` (409, code `conflict`, if it changed meanwhile). POST because the Supervisor proxies only GET, POST and DELETE to `/core/api`. |
 | `/api/hga/automation/{automation_id}` | DELETE | Privileged | `HGAAutomationView` | Deletes automation by ID from automations.yaml. |
 | `/api/hga/timer_cleanup` | POST | Privileged | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
+| `/api/nexx_api/{path:.*}` | GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS | Yes | `NexxApiProxyView` | Authenticated streaming reverse-proxy to the Nexx API add-on (single HA URL, no `*-api` subdomain). Forwards `Authorization`, strips hop-by-hop headers, 502 on upstream error. |
 
 ---
 
@@ -216,15 +219,16 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 |---|---|
 | `__init__.py` | Main module. HTTP views, primitive dispatcher, timer cleanup event handler, setup/unload. |
 | `config_flow.py` | Config flow with add-on URL validation (`/api/health` check). Options flow for reconfiguration. LiveKit settings optional. |
-| `conversation.py` | DEPRECATED. Conversation entity implementing `AbstractConversationAgent`. Same flow as `/api/hga/chat` but via HA conversation API. |
-| `const.py` | Domain (`nexx_integration`), config keys, defaults (`http://local-nexx_conversation:5001`), signal names, instance isolation keys. |
-| `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `analyze_image`, `upsert_memory` (dead: endpoint removed in the add-on). 120s timeout. |
+| `conversation.py` | Conversation entity implementing `AbstractConversationAgent`. Deprecated for the mobile app (use `/api/hga/chat`), but still registered and selectable as an HA Assist conversation agent (the source docstring still says deprecated). Same flow as `/api/hga/chat` but via the HA conversation API. |
+| `const.py` | Domain (`nexx_integration`), config keys, defaults (`addon_url` = `http://eba3886d-nexx-conversation:5001`, `nexx_api_url` = `http://eba3886d-nexx-api:3000`), signal names, instance isolation keys. |
+| `core/addon_client.py` | `AddonClient` — async HTTP client (aiohttp) for add-on. Methods: `conversation`, `health_check`, `chat_available` (plus module-level `body_language`). 120s timeout. |
+| `core/api_proxy.py` | `NexxApiProxyView` — authenticated streaming reverse-proxy (`requires_auth = True`) at `/api/nexx_api/{path:.*}` to the Nexx API add-on. Strips hop-by-hop headers, forwards `Authorization`, streams both directions, 502 on upstream error. |
 | `core/identity.py` | `resolve_request_user_id(hass_user)` — the only place chat derives `user_id`. Tested in `tests/test_identity.py`. |
 | `core/automation_merge.py` | Pure helpers, no HA imports: replace or append an entry (`upsert_entry`), hash of its canonical JSON (`config_hash`), structural check before a write (`check_merge_integrity`), atomic write. |
 | `core/ha_primitives.py` | 9 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
-| `manifest.json` | Integration metadata. Version 1.2.0. Dependencies: `conversation`. Requirements: aiohttp, aiofiles, pyyaml, voluptuous-openapi, livekit-api. |
+| `manifest.json` | Integration metadata. Version 1.6.1. Dependencies: `conversation`, `http`. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled). |
 
 ---
 
@@ -234,7 +238,8 @@ Stored in HA config entry (data + options):
 
 | Key | Required | Default | Description |
 |---|---|---|---|
-| `addon_url` | Yes | `http://local-nexx_conversation:5001` | HGA add-on base URL |
+| `addon_url` | Yes | `http://eba3886d-nexx-conversation:5001` | HGA add-on base URL |
+| `nexx_api_url` | Yes | `http://eba3886d-nexx-api:3000` | Nexx API add-on base URL (upstream for the `/api/nexx_api` proxy). Set in the user + options config-flow steps. |
 | `llm_hass_api` | Yes | `assist` | Which HA LLM API to use for tool schemas |
 | `livekit_url` | No | — | LiveKit server WebSocket URL (enables voice mode) |
 | `livekit_api_key` | No | — | LiveKit project API key |
@@ -249,7 +254,7 @@ Stored in HA config entry (data + options):
 - The integration runs inside Home Assistant as a custom component under `custom_components/nexx_integration/`
 - Python version follows HA Core requirements
 - Tests in `tests/` are pure Python. pytest can't collect from the repo root (root `__init__.py` imports HA), so run them directly, e.g. `.venv/bin/python tests/test_identity.py`
-- `conversation.py` is kept for backward compatibility but should not be used for new features; use `/api/hga/chat` instead
+- `conversation.py` is deprecated for the mobile app (use `/api/hga/chat` for new features), but the entity is still registered and remains a functional HA Assist conversation agent (e.g. for a Home Assistant Voice device)
 - Tool callback endpoint (`/api/hga/tool_callback`) has `requires_auth = False` but checks `_is_privileged` manually (admin / Supervisor)
 - Automation validation uses HA internal API `_async_validate_config_item` (prefixed underscore = private API, may break on HA updates)
 - All business logic tools (timers, automations, history) are orchestrated in the add-on; the integration only provides raw HA primitives
