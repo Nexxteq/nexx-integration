@@ -399,6 +399,22 @@ def test_proxy_falls_back_to_seed_url_when_hass_data_absent():
     assert url == "http://seed-host:3000/api/scenes"
 
 
+def test_proxy_does_not_define_an_options_handler():
+    """HA's CORS layer installs the OPTIONS *preflight* handler on the resource.
+
+    If this view also defines its own ``options`` method, HA registers that
+    OPTIONS route on the resource first; aiohttp_cors then raises
+    "<DynamicResource /api/nexx_api/{path}> already has OPTIONS handler" when it
+    tries to add the preflight to the same resource — crashing async_setup_entry
+    on the FIRST registration (fresh boot), before the conversation platform is
+    forwarded. So the proxy must NOT define its own ``options``; let CORS own it.
+    """
+    assert not hasattr(api_proxy.NexxApiProxyView, "options"), (
+        "NexxApiProxyView must not define an `options` handler — it collides "
+        "with aiohttp_cors's preflight OPTIONS and crashes HTTP setup."
+    )
+
+
 def test_proxy_returns_502_on_upstream_connection_error():
     session = _RecordingSession(error=aiohttp.ClientError("boom"))
     view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://eba3886d-nexx-api:3000")

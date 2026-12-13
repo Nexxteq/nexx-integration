@@ -180,6 +180,11 @@ class NexxApiProxyView(HomeAssistantView):
         """Proxy a HEAD (let the upstream decide if it supports it)."""
         return await self._proxy(request)
 
-    async def options(self, request: web.Request, path: str) -> web.StreamResponse:
-        """Proxy an OPTIONS (let the upstream decide if it supports it)."""
-        return await self._proxy(request)
+    # NB: no `options` handler. HA's HTTP CORS layer installs the OPTIONS
+    # *preflight* handler on this resource itself (see homeassistant
+    # components/http/cors.py `_allow_cors`). Defining our own `options` route
+    # makes HA register it on the resource first, and aiohttp_cors then raises
+    # "already has OPTIONS handler" when it adds the preflight — crashing
+    # async_setup_entry on the first registration. The mobile app never sends a
+    # CORS preflight (it is not a browser), so forwarding OPTIONS upstream buys
+    # nothing; browser clients get HA's standard CORS preflight response.
