@@ -203,7 +203,9 @@ def test_view_requires_login_but_not_admin():
 
 
 def test_view_is_registered_in_setup():
-    assert "register_view(HGACapabilitiesView(hass, DOMAIN))" in (REPO / "__init__.py").read_text()
+    # Registered via the once-per-process guard (_register_once) so a reload
+    # does not re-register and crash HA's global aiohttp router.
+    assert "_register_once(HGACapabilitiesView(hass, DOMAIN))" in (REPO / "__init__.py").read_text()
 
 
 if __name__ == "__main__":

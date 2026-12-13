@@ -84,21 +84,31 @@ class HGAVoiceSessionView(HomeAssistantView):
     def __init__(
         self,
         hass: HomeAssistant,
-        runtime_data: HGAData,
         livekit_url: str,
         livekit_api_key: str,
         livekit_api_secret: str,
         instance_id: str,
         instance_secret: str,
     ) -> None:
-        """Initialize the view."""
+        """Initialize the view.
+
+        ``runtime_data`` is resolved live from ``hass.data`` so that a config
+        entry reload (which rebuilds it) does not leave this once-registered
+        view holding a stale, closed add-on client. LiveKit credentials and the
+        instance id/secret are captured here; changing those via Reconfigure
+        takes effect on the next full HA restart.
+        """
         self._hass = hass
-        self._runtime_data = runtime_data
         self._livekit_url = livekit_url
         self._livekit_api_key = livekit_api_key
         self._livekit_api_secret = livekit_api_secret
         self._instance_id = instance_id
         self._instance_secret = instance_secret
+
+    @property
+    def _runtime_data(self) -> HGAData:
+        """Resolve the current runtime data live (survives entry reloads)."""
+        return self._hass.data[DOMAIN]["runtime_data"]
 
     async def post(self, request: web.Request) -> web.Response:
         """Create a new voice session and return LiveKit connection details.

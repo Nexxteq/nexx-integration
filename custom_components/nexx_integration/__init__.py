@@ -366,10 +366,14 @@ class HGAVoiceCredentialsView(HomeAssistantView):
     name = "api:hga:voice:credentials"
     requires_auth = False  # manual SUPERVISOR_TOKEN validation below
 
-    def __init__(self, hass: HomeAssistant, runtime_data: HGAData) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
         self._hass = hass
-        self._runtime_data = runtime_data
+
+    @property
+    def _runtime_data(self) -> HGAData:
+        """Resolve the current runtime data live (survives entry reloads)."""
+        return self._hass.data[DOMAIN]["runtime_data"]
 
     async def get(self, request: web.Request, conversation_id: str) -> web.Response:
         """Return the stored HA token for this conversation.
@@ -396,10 +400,14 @@ class HGAToolCallbackView(HomeAssistantView):
     name = "api:hga:tool_callback"
     requires_auth = False  # manual SUPERVISOR_TOKEN validation below
 
-    def __init__(self, hass: HomeAssistant, runtime_data: HGAData) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
         self._hass = hass
-        self._runtime_data = runtime_data
+
+    @property
+    def _runtime_data(self) -> HGAData:
+        """Resolve the current runtime data live (survives entry reloads)."""
+        return self._hass.data[DOMAIN]["runtime_data"]
 
     async def post(self, request: web.Request, conversation_id: str) -> web.Response:
         """Handle tool execution callback from add-on."""
@@ -542,10 +550,14 @@ class HGAChatView(HomeAssistantView):
     name = "api:hga:chat"
     requires_auth = True
 
-    def __init__(self, hass: HomeAssistant, runtime_data: HGAData) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the view."""
         self._hass = hass
-        self._runtime_data = runtime_data
+
+    @property
+    def _runtime_data(self) -> HGAData:
+        """Resolve the current runtime data live (survives entry reloads)."""
+        return self._hass.data[DOMAIN]["runtime_data"]
 
     async def post(self, request: web.Request) -> web.Response:
         """Process a chat request.
@@ -986,17 +998,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # Create add-on client
     addon_client = AddonClient(addon_url)
 
+    # HTTP views are registered on HA's PROCESS-GLOBAL aiohttp router and are
+    # never torn down on unload, so re-registering them on a reload crashes
+    # (aiohttp_cors: "already has OPTIONS handler") and aborts setup before the
+    # platforms (incl. the conversation agent) are forwarded. So register each
+    # view at most once per process, keyed by its unique `name`, and let the
+    # views resolve their per-entry state (runtime data, proxy URL) live from
+    # `hass.data[DOMAIN]` which every setup refreshes below.
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    registered_views: set[str] = domain_data.setdefault("registered_views", set())
+
+    def _register_once(view) -> None:
+        if view.name in registered_views:
+            return
+        hass.http.register_view(view)
+        registered_views.add(view.name)
+
     # Register tools endpoint FIRST (for add-on to fetch HA tools on-demand)
     # This must happen before the health check so LiveKit voice mode works
     # even if the HTTP add-on isn't reachable yet
-    hass.http.register_view(HGAToolsView(hass, instance_id, instance_secret))
+    _register_once(HGAToolsView(hass, instance_id, instance_secret))
     _LOGGER.info("Registered tools endpoint at /api/hga/tools")
 
     # Tells the app whether the chat can answer (add-on has an LLM key).
     # Before the health check, which can take 120 s: until this exists the app
     # gets a 404 and takes this house for one with an old integration. Until
     # runtime_data is stored below, the view answers null.
-    hass.http.register_view(HGACapabilitiesView(hass, DOMAIN))
+    _register_once(HGACapabilitiesView(hass, DOMAIN))
     _LOGGER.info("Registered capabilities endpoint at /api/hga/capabilities")
 
     # Verify add-on is reachable (for HTTP conversation mode)
@@ -1014,38 +1042,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         instance_id=instance_id,
         instance_secret=instance_secret,
     )
+    # Publish the CURRENT runtime data for the once-registered views to read
+    # live. A reload rebuilds runtime_data (and closes the old add-on client),
+    # so views must never capture it directly.
+    domain_data["runtime_data"] = entry.runtime_data
 
     # Register webhook for tool callbacks
-    hass.http.register_view(HGAToolCallbackView(hass, entry.runtime_data))
+    _register_once(HGAToolCallbackView(hass))
     _LOGGER.info("Registered tool callback webhook")
 
     # Register voice session credentials endpoint (SUPERVISOR_TOKEN gated).
     # The addon fetches the user's HA token from here so it never has to
     # travel inside a LiveKit JWT.
-    hass.http.register_view(HGAVoiceCredentialsView(hass, entry.runtime_data))
+    _register_once(HGAVoiceCredentialsView(hass))
     _LOGGER.info("Registered voice session credentials endpoint")
 
     # Register chat endpoint (direct API - bypasses HA conversation API)
-    hass.http.register_view(HGAChatView(hass, entry.runtime_data))
+    _register_once(HGAChatView(hass))
     _LOGGER.info("Registered chat endpoint at /api/hga/chat")
 
     # Register the Nexx API reverse proxy. The app reaches the Nexx API add-on
     # only through here, over the single HA URL, so the -api subdomain is no
-    # longer needed and the API port stays private.
+    # longer needed and the API port stays private. Publish the URL live so a
+    # reconfigure+reload is picked up by the once-registered proxy view.
     nexx_api_url = (
         entry.options.get(CONF_NEXX_API_URL)
         or entry.data.get(CONF_NEXX_API_URL, DEFAULT_NEXX_API_URL)
     )
-    hass.http.register_view(NexxApiProxyView(hass, nexx_api_url))
+    domain_data["nexx_api_url"] = nexx_api_url
+    _register_once(NexxApiProxyView(hass, nexx_api_url))
     _LOGGER.info("Registered Nexx API proxy -> %s", nexx_api_url)
 
     # Register timer cleanup endpoint
-    hass.http.register_view(HGATimerCleanupView(hass))
+    _register_once(HGATimerCleanupView(hass))
     _LOGGER.info("Registered timer cleanup endpoint at /api/hga/timer_cleanup")
 
     # Register automation delete endpoint
-    hass.http.register_view(HGAAutomationCollectionView(hass))
-    hass.http.register_view(HGAAutomationView(hass))
+    _register_once(HGAAutomationCollectionView(hass))
+    _register_once(HGAAutomationView(hass))
     _LOGGER.info("Registered automation delete endpoint at /api/hga/automation/{id}")
 
     # Register voice session endpoint if LiveKit is configured
@@ -1062,10 +1096,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     )
 
     if livekit_url and livekit_api_key and livekit_api_secret:
-        hass.http.register_view(
+        _register_once(
             HGAVoiceSessionView(
                 hass,
-                entry.runtime_data,
                 livekit_url,
                 livekit_api_key,
                 livekit_api_secret,
