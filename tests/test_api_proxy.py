@@ -107,8 +107,9 @@ class _RecordingSession:
 
 
 class _FakeHass:
-    def __init__(self, session):
+    def __init__(self, session, data=None):
         self._session = session
+        self.data = data if data is not None else {}
 
 
 class _RecordingWriter:
@@ -359,6 +360,43 @@ def test_proxy_proxies_patch():
     assert resp.status == 200
     assert session.calls[0]["method"] == "PATCH"
     assert session.calls[0]["data"] is not None
+
+
+def test_proxy_prefers_live_url_from_hass_data_after_reload():
+    """On reload a new base URL lands in hass.data; the (once-registered) view
+    must pick it up live, not keep forwarding to the stale constructor value."""
+    from _nxp.const import DOMAIN
+
+    session = _RecordingSession(response=_FakeUpstreamResponse())
+    hass = _FakeHass(session, data={DOMAIN: {"nexx_api_url": "http://new-host:3000/"}})
+    # Constructor seeded with the OLD url; hass.data carries the NEW one.
+    view = api_proxy.NexxApiProxyView(hass, "http://old-host:3000")
+    req = make_mocked_request(
+        "GET",
+        "/api/nexx_api/api/scenes",
+        headers={"Authorization": "Bearer t"},
+        match_info={"path": "api/scenes"},
+    )
+
+    _method, url, _headers, _params = view._build_upstream_call(req)
+
+    assert url == "http://new-host:3000/api/scenes"
+
+
+def test_proxy_falls_back_to_seed_url_when_hass_data_absent():
+    """With no live value in hass.data, the constructor seed is used."""
+    session = _RecordingSession(response=_FakeUpstreamResponse())
+    view = api_proxy.NexxApiProxyView(_FakeHass(session), "http://seed-host:3000")
+    req = make_mocked_request(
+        "GET",
+        "/api/nexx_api/api/scenes",
+        headers={"Authorization": "Bearer t"},
+        match_info={"path": "api/scenes"},
+    )
+
+    _method, url, _headers, _params = view._build_upstream_call(req)
+
+    assert url == "http://seed-host:3000/api/scenes"
 
 
 def test_proxy_returns_502_on_upstream_connection_error():

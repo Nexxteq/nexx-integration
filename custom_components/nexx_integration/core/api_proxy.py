@@ -19,6 +19,8 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from ..const import DOMAIN
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
@@ -63,11 +65,24 @@ class NexxApiProxyView(HomeAssistantView):
     requires_auth = True
 
     def __init__(self, hass: HomeAssistant, nexx_api_url: str) -> None:
-        """Store hass and the FIXED upstream base URL."""
+        """Store hass and a seed upstream base URL.
+
+        The view is registered once per HA process, but a reload may change the
+        configured Nexx API URL. So the live value in ``hass.data[DOMAIN]`` is
+        preferred at request time; the constructor arg is only the seed/fallback
+        used before setup has populated it (and in unit tests). Either way the
+        base URL is fixed from config — only the captured path is appended, so
+        the scheme/host can never be influenced by the request.
+        """
         self._hass = hass
-        # The base URL is fixed from config; only the captured path is ever
-        # appended. The scheme/host can never be influenced by the request.
-        self._base = nexx_api_url.rstrip("/")
+        self._seed_base = nexx_api_url.rstrip("/")
+
+    @property
+    def _base(self) -> str:
+        """Current upstream base URL, preferring the live reloaded value."""
+        data = getattr(self._hass, "data", None) or {}
+        url = data.get(DOMAIN, {}).get("nexx_api_url")
+        return url.rstrip("/") if url else self._seed_base
 
     def _build_upstream_call(
         self, request: web.Request
