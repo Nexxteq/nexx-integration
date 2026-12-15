@@ -23,6 +23,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .floor_context import enrich_api_prompt
 from .native_intent import try_native_intent
+from .core.speaker import current_speaker, extra_prompt, resolve_user_id
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -95,10 +96,12 @@ class HGAConversationEntity(
         # Generate conversation_id if not provided
         conversation_id = user_input.conversation_id or str(uuid4())
 
-        # Determine user
-        user_id = "default_user"
-        if user_input.context and user_input.context.user_id:
-            user_id = user_input.context.user_id
+        # Determine user: the HA context user; for a voice turn without one, the
+        # speaker recognised by Assist Speaker ID when that is installed (optional).
+        speaker = current_speaker(self.hass)
+        user_id = resolve_user_id(
+            user_input.context.user_id if user_input.context else None, speaker
+        )
 
         # Get runtime data
         runtime_data = self.entry.runtime_data
@@ -165,6 +168,11 @@ class HGAConversationEntity(
                     for tool in llm_api.tools
                 ]
                 pushed_api_prompt = enrich_api_prompt(self.hass, llm_api.api_prompt)
+                turn_prompt = extra_prompt(
+                    getattr(user_input, "extra_system_prompt", None), speaker
+                )
+                if turn_prompt:
+                    pushed_api_prompt = f"{pushed_api_prompt}\n\n{turn_prompt}"
             else:
                 pushed_tools = None
                 pushed_api_prompt = ""
