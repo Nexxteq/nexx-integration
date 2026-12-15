@@ -23,7 +23,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .floor_context import enrich_api_prompt
 from .native_intent import try_native_intent
-from .core.speaker import current_speaker, extra_prompt, resolve_user_id
+from .core.identity import identity_for_conversation
+from .core.speaker import extra_prompt
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -96,11 +97,14 @@ class HGAConversationEntity(
         # Generate conversation_id if not provided
         conversation_id = user_input.conversation_id or str(uuid4())
 
-        # Determine user: the HA context user; for a voice turn without one, the
-        # speaker recognised by Assist Speaker ID when that is installed (optional).
-        speaker = current_speaker(self.hass)
-        user_id = resolve_user_id(
-            user_input.context.user_id if user_input.context else None, speaker
+        # Who is this? HA context user, else the voice speaker (Assist Speaker ID,
+        # optional), else nobody. Same three values the app chat path sends.
+        identity = await identity_for_conversation(self.hass, user_input)
+        user_id = identity.user_id
+        _LOGGER.debug(
+            "Conversation identity: source=%s token=%s",
+            identity.source,
+            bool(identity.ha_token),
         )
 
         # Get runtime data
@@ -134,7 +138,7 @@ class HGAConversationEntity(
         try:
             llm_context = llm.LLMContext(
                 platform=DOMAIN,
-                context=user_input.context,
+                context=identity.context,
                 language=user_input.language,
                 assistant=conversation.DOMAIN,
                 device_id=user_input.device_id,
@@ -169,7 +173,7 @@ class HGAConversationEntity(
                 ]
                 pushed_api_prompt = enrich_api_prompt(self.hass, llm_api.api_prompt)
                 turn_prompt = extra_prompt(
-                    getattr(user_input, "extra_system_prompt", None), speaker
+                    getattr(user_input, "extra_system_prompt", None)
                 )
                 if turn_prompt:
                     pushed_api_prompt = f"{pushed_api_prompt}\n\n{turn_prompt}"
@@ -177,19 +181,15 @@ class HGAConversationEntity(
                 pushed_tools = None
                 pushed_api_prompt = ""
 
-            # Call add-on with pushed tools
-            # Note: ha_token is empty because HA's conversation framework
-            # (ConversationInput) does not carry a user bearer token -- it
-            # arrives via internal HA processing, not an HTTP request.
-            # The add-on handles missing tokens gracefully (scene tools
-            # won't work, but HA-native tool callbacks still function via
-            # the registered llm_api).
+            # Call add-on with pushed tools. ha_token is minted from the user's
+            # existing Nexxteq app login ("" when there is none: scene tools then
+            # fail as before, HA-native tools still work via the llm_api).
             response_text = await addon_client.conversation(
                 text=user_input.text,
                 conversation_id=conversation_id,
                 user_id=user_id,
                 context_metadata=context_metadata,
-                ha_token="",
+                ha_token=identity.ha_token,
                 ha_tools=pushed_tools,
                 ha_api_prompt=pushed_api_prompt,
                 prior_native_exchanges=runtime_data.pop_native_exchanges(

@@ -1,15 +1,10 @@
 """Optional voice speaker identity from Assist Speaker ID.
 
 Assist Speaker ID (custom component ``speaker_id``) recognises who is talking
-in a voice pipeline run. When it is installed and recognised someone, Nexx uses
-that person's Home Assistant user to scope per-user data (e.g. LLM memories) and
-tells the model who is speaking. When it is not installed, did not recognise
-anyone, or fails in any way, nothing changes: every function here degrades to
-"no speaker".
-
-Requests keep running with their own Home Assistant context. Only the user id
-sent to the add-on changes; switching the HA context user is refused by Home
-Assistant's chat sessions ("Unauthorized").
+in a voice pipeline run. ``core/identity.py`` uses the recognised speaker's
+Home Assistant user as the turn's identity. No name is added to the prompt.
+When Speaker ID is not installed, did not recognise anyone, or fails in any
+way, ``current_speaker`` returns None and nothing changes.
 """
 
 from __future__ import annotations
@@ -19,9 +14,6 @@ import logging
 from typing import Any, Callable
 
 _LOGGER = logging.getLogger(__name__)
-
-SPEAKER_LINE = "The person speaking is {name}."
-
 
 @dataclass(frozen=True)
 class Speaker:
@@ -61,24 +53,6 @@ def current_speaker(hass: Any, get_speaker: Callable[..., Any] | None = None) ->
     return Speaker(user_id=user_id, name=name)
 
 
-def resolve_user_id(context_user_id: str | None, speaker: Speaker | None) -> str:
-    """The user id for the add-on: the HA context user, else the speaker's, else default."""
-    if context_user_id:
-        return context_user_id
-    if speaker and speaker.user_id:
-        return speaker.user_id
-    return "default_user"
-
-
-def extra_prompt(extra_system_prompt: str | None, speaker: Speaker | None) -> str:
-    """Text to append to the system prompt for this turn ("" for none).
-
-    HA's ``extra_system_prompt`` is forwarded as is (Speaker ID's own agent puts
-    the speaker line there). Without it, a recognised speaker's name is added.
-    """
-    extra = (extra_system_prompt or "").strip()
-    if extra:
-        return extra
-    if speaker and speaker.name:
-        return SPEAKER_LINE.format(name=speaker.name)
-    return ""
+def extra_prompt(extra_system_prompt: str | None) -> str:
+    """HA's extra_system_prompt for this turn, forwarded as is ("" for none)."""
+    return (extra_system_prompt or "").strip()

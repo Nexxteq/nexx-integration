@@ -36,7 +36,7 @@ from .const import (
 )
 from .core.addon_client import AddonClient, body_language
 from .core.api_proxy import NexxApiProxyView
-from .core.identity import resolve_request_user_id
+from .core.identity import identity_from_request
 from .core.ha_primitives import (
     call_service,
     get_states,
@@ -620,13 +620,8 @@ class HGAChatView(HomeAssistantView):
 
             # Always the authenticated HA user: a body user_id would let one
             # user read another user's memories.
-            user_id = resolve_request_user_id(request.get("hass_user"))
-
-            # Extract HA token from Authorization header for downstream API calls
-            ha_token = ""
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
-                ha_token = auth_header[7:]  # Remove "Bearer " prefix
+            identity = identity_from_request(request)
+            user_id, ha_token = identity.user_id, identity.ha_token
 
             _LOGGER.info(
                 "Chat request: text=%s..., messages=%s, conversation_id=%s, has_token=%s, context_metadata=%s",
@@ -662,7 +657,7 @@ class HGAChatView(HomeAssistantView):
             try:
                 llm_context = llm.LLMContext(
                     platform=DOMAIN,
-                    context=request.get("hass_context"),
+                    context=identity.context,
                     language=language,
                     assistant=CONVERSATION_DOMAIN,
                     device_id=device_id,
