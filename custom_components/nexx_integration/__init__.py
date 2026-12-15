@@ -57,7 +57,7 @@ from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
 from .floor_context import enrich_api_prompt
-from .tool_schema import is_json_serializable, schema_to_openapi
+from .tool_schema import is_json_serializable, schema_to_openapi, tool_result_to_json
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -516,7 +516,9 @@ class HGAToolCallbackView(HomeAssistantView):
                     tool_name,
                     result,
                 )
-                return web.json_response({"success": True, "data": result})
+                return web.json_response(
+                    {"success": True, "data": tool_result_to_json(result)}
+                )
             except Exception as e:
                 _LOGGER.exception(
                     "=== TOOL EXECUTION FAILED ===\n"
