@@ -119,7 +119,7 @@ def load_root_package():
         "native_intent": {"try_native_intent": None},
         "label_exposure": {"setup_label_exposure": None},
         "floor_context": {"enrich_api_prompt": None},
-        "tool_schema": {"is_json_serializable": None, "schema_to_openapi": None},
+        "tool_schema": {"is_json_serializable": None, "schema_to_openapi": None, "tool_result_to_json": None},
     }
     for sub, attrs in stand_ins.items():
         mod = types.ModuleType(f"{name}.{sub}")

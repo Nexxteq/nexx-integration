@@ -59,3 +59,67 @@ def test_schema_to_openapi_produces_serializable_output_for_plain_schema():
     params = schema_to_openapi(vol.Schema({vol.Required("brightness"): int}))
     assert is_json_serializable(params)
     assert params["type"] == "object"
+
+
+# --- tool_result_to_json: HA 2026.12 returns ToolResult from async_call_tool ---
+
+import enum
+import json
+from dataclasses import dataclass
+from typing import Any
+
+tool_result_to_json = tool_schema.tool_result_to_json
+
+
+class _TargetType(enum.StrEnum):
+    ENTITY = "entity"
+
+
+@dataclass
+class _ToolResult:
+    """Stand-in for HA 2026.12's llm.ToolResult(data=..., error=...)."""
+
+    data: Any
+    error: bool = False
+
+
+def test_unwraps_toolresult_data():
+    result = _ToolResult(
+        data={
+            "speech": {},
+            "response_type": "action_done",
+            "data": {
+                "success": [{"name": "Showroom Cabinet", "type": _TargetType.ENTITY, "id": "light.x"}],
+                "failed": [],
+            },
+        }
+    )
+    out = tool_result_to_json(result)
+    assert out["response_type"] == "action_done"
+    assert out["data"]["success"][0]["type"] == "entity"
+    json.dumps(out)  # must not raise
+
+
+def test_error_toolresult_keeps_data_and_flags_error():
+    out = tool_result_to_json(_ToolResult(data={"error": "MatchFailedError"}, error=True))
+    assert out["error"] == "MatchFailedError"
+    json.dumps(out)
+
+
+def test_error_toolresult_with_non_dict_data():
+    out = tool_result_to_json(_ToolResult(data="boom", error=True))
+    assert out == {"error": True, "result": "boom"}
+
+
+def test_plain_dict_passes_through():
+    """Older HA returns a plain dict: unchanged."""
+    assert tool_result_to_json({"result": "ok"}) == {"result": "ok"}
+
+
+def test_unknown_objects_become_strings():
+    class Weird:
+        def __str__(self):
+            return "weird"
+
+    out = tool_result_to_json({"x": Weird()})
+    assert out == {"x": "weird"}

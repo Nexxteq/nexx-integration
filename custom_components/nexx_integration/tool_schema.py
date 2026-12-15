@@ -50,3 +50,29 @@ def is_json_serializable(value: Any) -> bool:
     except (TypeError, ValueError):
         return False
     return True
+
+
+def tool_result_to_json(result: Any) -> Any:
+    """Turn the value of `llm_api.async_call_tool` into JSON-safe data.
+
+    HA Core >= 2026.12 returns a `ToolResult(data=..., error=...)` object
+    instead of a plain dict. Passed straight to `web.json_response` it raised
+    "Object of type ToolResult is not JSON serializable" AFTER the tool had
+    already run, so the device changed state but the add-on got a 500 and the
+    LLM told the user there was an error. Older HA returns the dict itself.
+
+    On an error result the data is kept (it carries HA's reason) and flagged
+    with "error" so the LLM can tell the user why. Anything else that JSON
+    can't encode becomes its string form (enums are str subclasses already).
+    """
+    if not isinstance(result, (dict, list, str, int, float, bool, type(None))) and hasattr(
+        result, "data"
+    ):
+        data = result.data
+        if getattr(result, "error", False):
+            if isinstance(data, dict):
+                data = {"error": True, **data}
+            else:
+                data = {"error": True, "result": data}
+        result = data
+    return json.loads(json.dumps(result, default=str))
