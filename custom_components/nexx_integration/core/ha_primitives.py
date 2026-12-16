@@ -276,6 +276,28 @@ async def _read_automations_for_write(hass: HomeAssistant) -> list[dict[str, Any
 # 4. write_and_reload_automations — Validate, write, reload
 # ---------------------------------------------------------------------------
 
+def _forget_automation_entities(hass: HomeAssistant, automation_ids) -> None:
+    """Remove the entity-registry entries of automations taken out of the file.
+
+    Removing an automation from automations.yaml leaves its registry entry
+    behind: HA keeps listing it as an "unavailable" automation with no config.
+    HA's own editor removes the entry on delete; do the same. Best effort: a
+    failure here is logged and never fails the delete.
+    """
+    try:
+        registry = er.async_get(hass)
+        for aid in automation_ids:
+            if not isinstance(aid, str) or not aid:
+                continue
+            entity_id = registry.async_get_entity_id("automation", "automation", aid)
+            if entity_id:
+                registry.async_remove(entity_id)
+                _LOGGER.info("Removed registry entry %s of deleted automation", entity_id)
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("Could not remove registry entries of deleted automations",
+                        exc_info=True)
+
+
 async def write_and_reload_automations(
     hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
 ) -> dict[str, Any]:
@@ -301,6 +323,12 @@ async def write_and_reload_automations(
         import aiofiles
 
         async with _AUTOMATIONS_LOCK:
+            # The ids on disk now, to forget the ones this write drops.
+            try:
+                before_ids = {a.get("id") for a in await _read_automations_for_write(hass)
+                              if isinstance(a, dict)}
+            except Exception:  # noqa: BLE001
+                before_ids = set()
             for auto in automations:
                 if validate_ids is not None and auto.get("id") not in validate_ids:
                     continue
@@ -329,6 +357,9 @@ async def write_and_reload_automations(
             except Exception as e:
                 _LOGGER.exception("Error reloading automations")
                 return _error(f"File written but reload failed: {e}")
+
+            kept = {a.get("id") for a in automations if isinstance(a, dict)}
+            _forget_automation_entities(hass, before_ids - kept)
 
             return _success({"count": len(automations)})
 
@@ -446,6 +477,8 @@ async def delete_automation_entry(
         except Exception as e:
             _LOGGER.exception("Error reloading automations")
             return _error(f"Automation deleted from file but reload failed: {e}")
+
+        _forget_automation_entities(hass, [automation_id])
 
     _LOGGER.info("Deleted automation %s from automations.yaml", automation_id)
     return _success({"automation_id": automation_id})
