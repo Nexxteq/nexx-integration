@@ -261,6 +261,15 @@ Stored in HA config entry (data + options):
 - All business logic tools (timers, automations, history) are orchestrated in the add-on; the integration only provides raw HA primitives
 - Standard callback response format: `{"success": true, "data": {...}}` or `{"success": false, "error": "..."}`
 
+## Releasing
+
+Process: **`RELEASING.md`**.
+
+- **Merging to `main` releases nothing.** Never push a tag as part of a merge.
+- Beta `vX.Y.Z-beta.N` → GitHub pre-release, seen only by HACS installs with "Show beta versions" on. Stable `vX.Y.Z` → normal release for everyone. The tag must equal `manifest.json` `version`.
+- Betas only to test on a beta box; stable only when a release is asked for. Installing needs the owner's go-ahead (HA restart).
+- This repo is **public**: no real house data in code, tests, docs or release notes.
+
 ## Project Board
 
 Obsidian Kanban board for tracking tasks across all Nexxteq repos:
