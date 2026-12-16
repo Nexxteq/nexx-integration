@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar, floor_registry as fr
 
 from .floor_plan import format_floor_map
+from .prompt_compact import compact_api_prompt
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,7 +60,8 @@ def build_floor_map_block(hass: HomeAssistant) -> str:
 
 
 def enrich_api_prompt(hass: HomeAssistant, base_prompt: str) -> str:
-    """Return base_prompt with the floor map appended (or unchanged if empty)."""
+    """Return base_prompt made compact (prompt_compact.py), with the floor map appended."""
+    base_prompt = compact_api_prompt(base_prompt)
     block = build_floor_map_block(hass)
     if not block:
         return base_prompt

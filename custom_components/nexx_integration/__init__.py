@@ -57,6 +57,7 @@ from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
 from .floor_context import enrich_api_prompt
+from .prompt_compact import is_excluded_tool
 from .tool_schema import is_json_serializable, schema_to_openapi, tool_result_to_json
 
 if TYPE_CHECKING:
@@ -299,6 +300,8 @@ class HGAToolsView(HomeAssistantView):
             ha_tools: list[dict[str, Any]] = []
             if llm_api and llm_api.tools:
                 for tool in llm_api.tools:
+                    if is_excluded_tool(tool.name):
+                        continue
                     try:
                         formatted = _format_tool_for_openai(
                             tool, llm_api.custom_serializer
@@ -674,6 +677,7 @@ class HGAChatView(HomeAssistantView):
                     pushed_tools = [
                         _format_tool_for_openai(tool, llm_api.custom_serializer)
                         for tool in llm_api.tools
+                        if not is_excluded_tool(tool.name)
                     ]
                     pushed_api_prompt = enrich_api_prompt(
                         self._hass, llm_api.api_prompt

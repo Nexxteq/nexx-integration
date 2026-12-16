@@ -22,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .floor_context import enrich_api_prompt
+from .prompt_compact import is_excluded_tool
 from .native_intent import try_native_intent
 from .core.identity import identity_for_conversation
 from .core.speaker import extra_prompt
@@ -170,6 +171,7 @@ class HGAConversationEntity(
                 pushed_tools = [
                     _format_tool_for_openai(tool, llm_api.custom_serializer)
                     for tool in llm_api.tools
+                    if not is_excluded_tool(tool.name)
                 ]
                 pushed_api_prompt = enrich_api_prompt(self.hass, llm_api.api_prompt)
                 turn_prompt = extra_prompt(

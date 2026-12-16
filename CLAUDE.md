@@ -36,6 +36,7 @@ nexxteq-integration/
 ├── const.py                 # Constants: DOMAIN, config keys, defaults, signals
 ├── native_intent.py         # Native intent resolution via HA's built-in conversation agent
 ├── floor_context.py         # Floor/area context injection for the Assist api_prompt
+├── prompt_compact.py        # One-line-per-device list, drops HA's timer disclaimer + GetDateTime/HassCancelAllTimers (add-on >= 2.8.7 parses it)
 ├── floor_plan.py            # Pure floor-map rendering (no HA imports)
 ├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
