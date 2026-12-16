@@ -26,6 +26,7 @@ from .prompt_compact import is_excluded_tool
 from .native_intent import try_native_intent
 from .core.identity import identity_for_conversation
 from .core.speaker import extra_prompt
+from .core.voice_reply import voice_prompt
 
 if TYPE_CHECKING:
     from .core.runtime import HGAConfigEntry
@@ -179,6 +180,9 @@ class HGAConversationEntity(
                 )
                 if turn_prompt:
                     pushed_api_prompt = f"{pushed_api_prompt}\n\n{turn_prompt}"
+                spoken = voice_prompt(user_input)
+                if spoken:
+                    pushed_api_prompt = f"{pushed_api_prompt}\n\n{spoken}"
             else:
                 pushed_tools = None
                 pushed_api_prompt = ""
