@@ -36,6 +36,12 @@ The config flow asks for:
 | **Assist API** | no | `assist` | Which Home Assistant LLM API the agent may call. |
 | **LiveKit URL / key / secret** | no | — | Only for real-time voice. Leave blank for text-only. |
 
+On a test box that installs the add-ons from the beta store
+(`https://github.com/Nexxteq/nexx-addons#beta`), the add-ons get different
+hostnames: set **Add-on URL** to `http://50186299-nexx-conversation:5001` and
+**Nexx API URL** to `http://50186299-nexx-api:3000`. Beta versions of this
+integration are GitHub pre-releases; see `RELEASING.md`.
+
 Setup never blocks if the add-on is temporarily unreachable — the entry is
 always created so the integration's endpoints register; fix the URL later if
 chat stays unavailable.
