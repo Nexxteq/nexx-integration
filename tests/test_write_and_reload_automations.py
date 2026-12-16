@@ -567,3 +567,101 @@ async def test_a_hash_from_the_read_is_accepted_as_if_match_until_the_entry_chan
                "if_match": read["hashes"]["d"]})
     assert res["success"] is False and res["code"] == "conflict"
     assert yaml.safe_load(path.read_text())[0]["alias"] == "Mudado"
+
+
+# ---------------------------------------------------------------------------
+# A deleted automation also leaves the entity registry
+#
+# Before, deleting from the file left the registry entry behind, and HA kept
+# listing an "unavailable" automation with no config.
+# ---------------------------------------------------------------------------
+
+class _RecordingRegistry:
+    def __init__(self, known=(), fail=False):
+        self.known = set(known)
+        self.removed = []
+        self.fail = fail
+
+    def async_get_entity_id(self, domain, platform, unique_id):
+        assert (domain, platform) == ("automation", "automation")
+        if self.fail:
+            raise RuntimeError("registry down")
+        return f"automation.{unique_id}" if unique_id in self.known else None
+
+    def async_remove(self, entity_id):
+        self.removed.append(entity_id)
+
+
+@pytest.fixture
+def registry(fake, monkeypatch):
+    reg = _RecordingRegistry(known={"victim", "keeper", "gone"})
+    monkeypatch.setattr(prim.er, "async_get", lambda hass: reg)
+    return reg
+
+
+@pytest.mark.asyncio
+async def test_delete_removes_the_registry_entry(fake, registry):
+    hass, path = fake
+    path.write_text(yaml.dump([_valid("victim"), _valid("keeper")]))
+    res = await prim.delete_automation_entry(hass, {"automation_id": "victim"})
+    assert res["success"] is True
+    assert registry.removed == ["automation.victim"]
+    assert _file_ids(path) == ["keeper"]
+
+
+@pytest.mark.asyncio
+async def test_delete_of_a_missing_id_removes_nothing(fake, registry):
+    hass, path = fake
+    path.write_text(yaml.dump([_valid("keeper")]))
+    res = await prim.delete_automation_entry(hass, {"automation_id": "victim"})
+    assert res["success"] is False
+    assert registry.removed == []
+
+
+@pytest.mark.asyncio
+async def test_delete_with_no_registry_entry_still_succeeds(fake, registry):
+    hass, path = fake
+    path.write_text(yaml.dump([_valid("unregistered")]))
+    res = await prim.delete_automation_entry(hass, {"automation_id": "unregistered"})
+    assert res["success"] is True
+    assert registry.removed == []
+
+
+@pytest.mark.asyncio
+async def test_delete_survives_a_registry_failure(fake, monkeypatch):
+    hass, path = fake
+    monkeypatch.setattr(prim.er, "async_get",
+                        lambda hass: _RecordingRegistry(fail=True))
+    path.write_text(yaml.dump([_valid("victim")]))
+    res = await prim.delete_automation_entry(hass, {"automation_id": "victim"})
+    assert res["success"] is True
+    assert yaml.safe_load(path.read_text()) == []
+
+
+@pytest.mark.asyncio
+async def test_delete_whose_reload_fails_keeps_the_registry_entry(fake, registry):
+    hass, path = fake
+    hass.reload_error = RuntimeError("reload broke")
+    path.write_text(yaml.dump([_valid("victim")]))
+    res = await prim.delete_automation_entry(hass, {"automation_id": "victim"})
+    assert res["success"] is False
+    assert registry.removed == []
+
+
+@pytest.mark.asyncio
+async def test_whole_list_write_forgets_only_the_dropped_ids(fake, registry):
+    hass, path = fake
+    path.write_text(yaml.dump([_valid("gone"), _valid("keeper")]))
+    res = await prim.write_and_reload_automations(
+        hass, {"automations": [_valid("keeper"), _valid("brand_new")]})
+    assert res["success"] is True
+    assert registry.removed == ["automation.gone"]
+
+
+@pytest.mark.asyncio
+async def test_whole_list_write_over_a_missing_file_forgets_nothing(fake, registry):
+    hass, path = fake
+    res = await prim.write_and_reload_automations(
+        hass, {"automations": [_valid("keeper")]})
+    assert res["success"] is True
+    assert registry.removed == []
