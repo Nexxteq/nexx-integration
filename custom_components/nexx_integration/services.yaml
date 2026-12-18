@@ -4,3 +4,40 @@ resync_exposure:
     Re-evaluate which entities are exposed to the Nexx assistant based on the
     nexxteq_expose label. Runs automatically on entity/label registry changes;
     call this to force an immediate resync.
+
+send_notification:
+  name: Send notification
+  description: >-
+    Send a push notification to the Nexx app. Goes through the Nexx API add-on
+    and the Nexxteq push relay.
+  fields:
+    title:
+      name: Title
+      required: true
+      example: "Front door"
+      selector:
+        text:
+    message:
+      name: Message
+      required: true
+      example: "The front door was left open."
+      selector:
+        text:
+          multiline: true
+    critical:
+      name: Critical
+      description: Plays a sound even when the phone is muted (iOS critical alert / Android high priority).
+      default: false
+      selector:
+        boolean:
+    user_ids:
+      name: Users
+      description: Home Assistant user IDs to notify. Leave empty to notify everyone.
+      selector:
+        text:
+          multiple: true
+    data:
+      name: Data
+      description: Optional extra key/value strings for the app (for example a screen to open).
+      selector:
+        object:
