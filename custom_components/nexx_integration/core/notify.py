@@ -19,6 +19,9 @@ SYSTEM_USER_NAME = "Nexx Integration"
 ADMIN_GROUP_ID = "system-admin"  # homeassistant.auth.const.GROUP_ID_ADMIN
 SEND_PATH = "/api/notifications/send"
 
+# Serialises get-or-create so two first calls can't each create the user/token.
+_LOCK = asyncio.Lock()
+
 
 class NotifyError(Exception):
     """The notification could not be handed to the Nexx API."""
@@ -42,7 +45,7 @@ def build_send_body(data: dict[str, Any]) -> dict[str, Any]:
 
 async def post_send(
     session: Any, nexx_api_url: str, access_token: str, body: dict[str, Any], timeout: float = 15
-) -> dict[str, Any]:
+) -> None:
     """POST the notification to the Nexx API. Raises NotifyError on any failure."""
     url = f"{nexx_api_url.rstrip('/')}{SEND_PATH}"
     try:
@@ -55,7 +58,6 @@ async def post_send(
             if resp.status >= 400:
                 detail = (await resp.text())[:200]
                 raise NotifyError(f"Nexx API refused the notification (HTTP {resp.status}): {detail}")
-            return await resp.json()
     except aiohttp.ClientError as err:
         raise NotifyError(f"Could not reach the Nexx API: {err}") from err
     except asyncio.TimeoutError as err:
@@ -64,17 +66,18 @@ async def post_send(
 
 async def get_access_token(hass: Any) -> str:
     """Short-lived access token of the hidden "Nexx Integration" admin system user."""
-    user = next(
-        (
-            u
-            for u in await hass.auth.async_get_users()
-            if u.system_generated and u.name == SYSTEM_USER_NAME
-        ),
-        None,
-    )
-    if user is None:
-        user = await hass.auth.async_create_system_user(SYSTEM_USER_NAME, group_ids=[ADMIN_GROUP_ID])
-    refresh_token = next(iter(user.refresh_tokens.values()), None)
-    if refresh_token is None:
-        refresh_token = await hass.auth.async_create_refresh_token(user)
-    return hass.auth.async_create_access_token(refresh_token)
+    async with _LOCK:
+        user = next(
+            (
+                u
+                for u in await hass.auth.async_get_users()
+                if u.system_generated and u.name == SYSTEM_USER_NAME
+            ),
+            None,
+        )
+        if user is None:
+            user = await hass.auth.async_create_system_user(SYSTEM_USER_NAME, group_ids=[ADMIN_GROUP_ID])
+        refresh_token = next(iter(user.refresh_tokens.values()), None)
+        if refresh_token is None:
+            refresh_token = await hass.auth.async_create_refresh_token(user)
+        return hass.auth.async_create_access_token(refresh_token)

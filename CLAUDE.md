@@ -151,7 +151,7 @@ Business logic tools (orchestrated in add-on, call primitives above):
 ### Nexx API (nexxteq-api)
 - **Push notifications**: action `nexx_integration.send_notification` (title, message, critical,
   user_ids, data) → `POST {nexx_api_url}/api/notifications/send` → vendor push relay → Firebase.
-  Auth: short-lived access token of a hidden HA **system user** "Nexx Integration" (admin group,
+  Auth: short-lived access token of a hidden HA **system user** "Nexx Integration" (`system-admin` group,
   created on first use; `core/notify.py::get_access_token`). Nexx API accepts send from admins only.
   Errors raise `HomeAssistantError` (visible in the automation trace). Tested in `tests/test_notify.py`.
 - Scene changes from add-on trigger `_set_sensor_state` primitive to update `sensor.nexx_scenes_updated`
