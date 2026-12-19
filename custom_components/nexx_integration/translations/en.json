@@ -22,6 +22,10 @@
     },
     "error": {
       "addon_not_reachable": "Cannot connect to the HGA Add-on. Please verify the URL and ensure the add-on is running."
+    },
+    "abort": {
+      "remote_access_ready": "Nexx Remote Access is connected.",
+      "not_supported": "This discovery is not supported."
     }
   },
   "options": {
