@@ -59,12 +59,35 @@ def test_parse_discovery_accepts_only_remote_access_messages():
     assert ra.parse_discovery({**CFG, "host": "evil.example/x"}) is None
 
 
+SLUG = "50186299_nexx_remote_access"
+
+
 def test_store_discovery_keeps_other_domain_data():
     hass = types.SimpleNamespace(data={DOMAIN: {"nexx_api_url": "u"}})
-    assert ra.store_discovery(hass, CFG) is True
+    assert ra.store_discovery(hass, CFG, SLUG) is True
     assert hass.data[DOMAIN]["remote_access"]["host"] == "abc-nexx-remote-access"
+    assert hass.data[DOMAIN]["remote_access"]["slug"] == SLUG
     assert hass.data[DOMAIN]["nexx_api_url"] == "u"
-    assert ra.store_discovery(hass, {"kind": "x"}) is False
+    assert ra.store_discovery(hass, {"kind": "x"}, SLUG) is False
+
+
+def test_store_discovery_only_from_the_remote_access_addon():
+    for slug in ("local_nexx_remote_access", "nexx_remote_access", SLUG):
+        assert ra.store_discovery(types.SimpleNamespace(data={}), CFG, slug) is True, slug
+    for slug in (None, "", "core_mosquitto", "nexx_remote_access_evil", "x_nexx_remote_accessx", "a b_nexx_remote_access"):
+        assert ra.store_discovery(types.SimpleNamespace(data={}), CFG, slug) is False, slug
+
+
+def test_store_discovery_another_slug_never_overwrites():
+    hass = types.SimpleNamespace(data={})
+    assert ra.store_discovery(hass, CFG, SLUG) is True
+    other = {**CFG, "host": "evil-host", "secret": "e" * 40}
+    assert ra.store_discovery(hass, other, "local_nexx_remote_access") is False
+    assert hass.data[DOMAIN]["remote_access"]["host"] == "abc-nexx-remote-access"
+    # The same add-on may update itself (new secret after a restart or a claim).
+    rotated = {**CFG, "secret": "r" * 40}
+    assert ra.store_discovery(hass, rotated, SLUG) is True
+    assert hass.data[DOMAIN]["remote_access"]["secret"] == "r" * 40
 
 
 # --- routing ------------------------------------------------------------------------------------
@@ -75,7 +98,8 @@ def test_route_allows_only_the_four_calls():
     assert ra.route("POST", "requests/req_abc-1/deny") == "/api/requests/req_abc-1/deny"
     assert ra.route("POST", "revoke") == "/api/revoke"
     for method, path in [("POST", "requests"), ("GET", "revoke"), ("POST", "requests/../x/accept"),
-                         ("POST", "requests/req_1/accept/x"), ("DELETE", "requests"), ("GET", "")]:
+                         ("POST", "requests/req_1/accept/x"), ("DELETE", "requests"), ("GET", ""),
+                         ("GET", "requests\n"), ("POST", "revoke\n"), ("POST", "requests/req_1/deny\n")]:
         assert ra.route(method, path) is None, (method, path)
 
 

@@ -86,6 +86,8 @@ Flutter app (HA admin) → /api/nexx_remote_access/requests | requests/{id}/acce
   → integration adds the caller's HA user id + the shared secret → add-on :8100 /api/...
   Non-admin → 403 not_admin. Add-on missing → 503 remote_access_not_installed.
 ```
+Discovery is accepted only from the add-on slug `nexx_remote_access` / `<repo>_nexx_remote_access`;
+once known, another slug never replaces it (the same add-on may update its secret).
 Contract: `Nexxteq/nexx-remote-access` CLAUDE.md ("Integration API"). Design: nexx-push-relay
 `docs/superpowers/specs/2026-12-18-remote-agent-access-design.md`.
 

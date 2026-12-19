@@ -35,11 +35,12 @@ _LOGGER = logging.getLogger(__name__)
 DISCOVERY_KIND = "remote_access"
 DATA_KEY = "remote_access"
 SECRET_HEADER = "X-Nexx-Remote-Secret"
-_HOST = re.compile(r"^[A-Za-z0-9-]{1,63}$")  # a Supervisor DNS name, never a URL
+_HOST = re.compile(r"[A-Za-z0-9-]{1,63}")  # a Supervisor DNS name, never a URL
+_SLUG = re.compile(r"(?:[a-z0-9]{1,40}_)?nexx_remote_access")
 _ROUTES = (
-    ("GET", re.compile(r"^requests$")),
-    ("POST", re.compile(r"^requests/req_[A-Za-z0-9_-]{1,100}/(accept|deny)$")),
-    ("POST", re.compile(r"^revoke$")),
+    ("GET", re.compile(r"requests")),
+    ("POST", re.compile(r"requests/req_[A-Za-z0-9_-]{1,100}/(accept|deny)")),
+    ("POST", re.compile(r"revoke")),
 )
 _TIMEOUT = aiohttp.ClientTimeout(total=150)  # accept waits for the tunnel (up to ~100 s)
 
@@ -49,7 +50,7 @@ def parse_discovery(config: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(config, dict) or config.get("kind") != DISCOVERY_KIND:
         return None
     host, port, secret = config.get("host"), config.get("port"), config.get("secret")
-    if not (isinstance(host, str) and _HOST.match(host)):
+    if not (isinstance(host, str) and _HOST.fullmatch(host)):
         return None
     if not (isinstance(port, int) and 0 < port < 65536):
         return None
@@ -58,12 +59,24 @@ def parse_discovery(config: dict[str, Any]) -> dict[str, Any] | None:
     return {"host": host, "port": port, "secret": secret}
 
 
-def store_discovery(hass: HomeAssistant, config: dict[str, Any]) -> bool:
-    """Keep the add-on's address in memory (Supervisor re-sends discovery on every HA start)."""
+def store_discovery(hass: HomeAssistant, config: dict[str, Any], slug: str | None) -> bool:
+    """Keep the add-on's address in memory (Supervisor re-sends discovery on every HA start).
+
+    Only the Nexx Remote Access add-on (slug ``nexx_remote_access`` or ``<repo>_nexx_remote_access``)
+    is accepted, and once one add-on is known another slug never replaces it: a different add-on
+    must not redirect the app's consent calls. The same add-on may update itself (new secret).
+    """
+    if not (isinstance(slug, str) and _SLUG.fullmatch(slug)):
+        return False
     parsed = parse_discovery(config)
     if parsed is None:
         return False
-    hass.data.setdefault(DOMAIN, {})[DATA_KEY] = parsed
+    data = hass.data.setdefault(DOMAIN, {})
+    known = data.get(DATA_KEY)
+    if known and known.get("slug") != slug:
+        _LOGGER.warning("Ignored remote access discovery from another add-on (%s)", slug)
+        return False
+    data[DATA_KEY] = {**parsed, "slug": slug}
     _LOGGER.info("Nexx Remote Access add-on discovered at %s:%s", parsed["host"], parsed["port"])
     return True
 
@@ -71,7 +84,7 @@ def store_discovery(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 def route(method: str, path: str) -> str | None:
     """Map an allowed (method, path) to the add-on path, else None."""
     for m, pattern in _ROUTES:
-        if m == method and pattern.match(path):
+        if m == method and pattern.fullmatch(path):
             return f"/api/{path}"
     return None
 

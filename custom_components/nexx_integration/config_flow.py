@@ -65,7 +65,11 @@ class HomeGenerativeAgentSlimConfigFlow(
         """
         from .core.remote_access import store_discovery
 
-        if store_discovery(self.hass, getattr(discovery_info, "config", None) or {}):
+        if store_discovery(
+            self.hass,
+            getattr(discovery_info, "config", None) or {},
+            getattr(discovery_info, "slug", None),
+        ):
             return self.async_abort(reason="remote_access_ready")
         return self.async_abort(reason="not_supported")
 
