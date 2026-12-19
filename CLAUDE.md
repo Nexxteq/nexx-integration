@@ -39,6 +39,7 @@ nexxteq-integration/
 ├── prompt_compact.py        # One-line-per-device list, drops HA's timer disclaimer + GetDateTime/HassCancelAllTimers (add-on >= 2.8.7 parses it)
 ├── floor_plan.py            # Pure floor-map rendering (no HA imports)
 ├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
+├── notify_action.py         # registers nexx_integration.send_notification
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
 ├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
 ├── manifest.json            # Integration metadata. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled)
@@ -51,6 +52,7 @@ nexxteq-integration/
     ├── api_proxy.py          # NexxApiProxyView — authenticated streaming reverse-proxy to the Nexx API add-on
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
     ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
+    ├── notify.py             # send_notification logic: body, POST /api/notifications/send, system-user token
     ├── ha_primitives.py      # 9 HA primitive operations (call_service, get_states, read/write/upsert automations, etc.)
     ├── runtime.py            # HGAData dataclass. Per-conversation LLM API registry
     └── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
@@ -147,6 +149,11 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - Conversation platform: `HGAConversationEntity` — deprecated for the mobile app's chat path (use `/api/hga/chat`), but still registered (`conversation.py` `async_setup_entry`) and selectable as an HA Assist conversation agent (e.g. a Home Assistant Voice device can route through it)
 
 ### Nexx API (nexxteq-api)
+- **Push notifications**: action `nexx_integration.send_notification` (title, message, critical,
+  user_ids, data) → `POST {nexx_api_url}/api/notifications/send` → vendor push relay → Firebase.
+  Auth: short-lived access token of a hidden HA **system user** "Nexx Integration" (`system-admin` group,
+  created on first use; `core/notify.py::get_access_token`). Nexx API accepts send from admins only.
+  Errors raise `HomeAssistantError` (visible in the automation trace). Tested in `tests/test_notify.py`.
 - Scene changes from add-on trigger `_set_sensor_state` primitive to update `sensor.nexx_scenes_updated`
 - **API proxy** (`core/api_proxy.py::NexxApiProxyView`, `requires_auth = True`): an authenticated streaming reverse-proxy at `/api/nexx_api/{path:.*}`. The mobile app reaches the Nexx API through this single HA URL instead of a `*-api` subdomain — so the API port is never public. It strips hop-by-hop headers, forwards the caller's `Authorization` verbatim, streams both directions, and returns 502 on an upstream error. Upstream base URL from `nexx_api_url` config (default `http://eba3886d-nexx-api:3000`). Registered in `__init__.py` `async_setup_entry` via `hass.http.register_view(NexxApiProxyView(hass, nexx_api_url))`.
 

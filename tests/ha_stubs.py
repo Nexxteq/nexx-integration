@@ -118,6 +118,7 @@ def load_root_package():
         "core.voice_session": {"HGAVoiceSessionView": None},
         "native_intent": {"try_native_intent": None},
         "label_exposure": {"setup_label_exposure": None},
+        "notify_action": {"setup_notify_action": None},
         "floor_context": {"enrich_api_prompt": None},
         "tool_schema": {"is_json_serializable": None, "schema_to_openapi": None, "tool_result_to_json": None},
     }
