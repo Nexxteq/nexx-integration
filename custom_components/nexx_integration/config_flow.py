@@ -57,6 +57,22 @@ class HomeGenerativeAgentSlimConfigFlow(
 
     VERSION = 1
 
+    async def async_step_hassio(self, discovery_info: Any) -> config_entries.ConfigFlowResult:
+        """Supervisor discovery from the Nexx Remote Access add-on (card #37).
+
+        Only its address and shared secret are kept, in memory (Supervisor re-sends discovery on
+        every HA start). No config entry is created or changed, so nothing reloads.
+        """
+        from .core.remote_access import store_discovery
+
+        if store_discovery(
+            self.hass,
+            getattr(discovery_info, "config", None) or {},
+            getattr(discovery_info, "slug", None),
+        ):
+            return self.async_abort(reason="remote_access_ready")
+        return self.async_abort(reason="not_supported")
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:

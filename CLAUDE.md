@@ -50,6 +50,7 @@ nexxteq-integration/
     ├── __init__.py           # Exports AddonClient, HGAData
     ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, chat_available)
     ├── api_proxy.py          # NexxApiProxyView — authenticated streaming reverse-proxy to the Nexx API add-on
+    ├── remote_access.py      # RemoteAccessView — /api/nexx_remote_access/* (admin only) → Nexx Remote Access add-on
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
     ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
     ├── notify.py             # send_notification logic: body, POST /api/notifications/send, system-user token
@@ -76,6 +77,19 @@ Flutter app
     → Integration unregisters LLM API
   ← JSON { response, conversation_id }
 ```
+
+### Remote access consent (card #37)
+```
+Nexx Remote Access add-on → Supervisor discovery (service nexx_integration, kind remote_access,
+  {host, port, secret}) → config_flow.async_step_hassio keeps it in hass.data (no config entry)
+Flutter app (HA admin) → /api/nexx_remote_access/requests | requests/{id}/accept|deny | revoke
+  → integration adds the caller's HA user id + the shared secret → add-on :8100 /api/...
+  Non-admin → 403 not_admin. Add-on missing → 503 remote_access_not_installed.
+```
+Discovery is accepted only from the add-on slug `nexx_remote_access` / `<repo>_nexx_remote_access`;
+once known, another slug never replaces it (the same add-on may update its secret).
+Contract: `Nexxteq/nexx-remote-access` CLAUDE.md ("Integration API"). Design: nexx-push-relay
+`docs/superpowers/specs/2026-12-18-remote-agent-access-design.md`.
 
 ### Voice (LiveKit)
 ```

@@ -36,6 +36,7 @@ from .const import (
 )
 from .core.addon_client import AddonClient, body_language
 from .core.api_proxy import NexxApiProxyView
+from .core.remote_access import RemoteAccessView
 from .core.identity import identity_from_request
 from .core.ha_primitives import (
     call_service,
@@ -1074,6 +1075,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     domain_data["nexx_api_url"] = nexx_api_url
     _register_once(NexxApiProxyView(hass, nexx_api_url))
     _LOGGER.info("Registered Nexx API proxy -> %s", nexx_api_url)
+
+    # Nexx Remote Access consent calls (admin only), forwarded to the add-on (card #37)
+    _register_once(RemoteAccessView(hass))
 
     # Register timer cleanup endpoint
     _register_once(HGATimerCleanupView(hass))
