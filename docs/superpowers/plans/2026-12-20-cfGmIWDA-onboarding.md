@@ -18,7 +18,7 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 
 | # | Repo | Scope | Status |
 |---|---|---|---|
-| 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | in progress |
+| 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | in progress (code + tests done, box test next) |
 | 2 | nexxteq-mobile | Join flow: deep link `app.nexxteq.com/join?h=&c=`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | not started |
 | 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | not started |
 | 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
@@ -55,11 +55,15 @@ Admin actions (response data):
 - `nexx_integration.revoke_invitation` `{invitation_id}`.
 - `nexx_integration.list_invitations` → `{invitations: [{invitation_id, note, created_at, expires_at}]}` (open ones only).
 
-What register does (one lock, in order): limiter → code valid → email not used by an existing user →
-`provider.async_add_auth(username, password)` (HA rejects a taken name: `username_taken`) →
-`hass.auth.async_create_user(name, group_ids=["system-users"])` → credentials → link → assert not admin →
-`person.async_create_person` (if person is loaded) → mark invitation used + store `{user_id: email}`.
-Any failure after `async_add_auth` removes the user and the auth again.
+What register does: field rules first (no limiter count) → under one lock: limiter → code valid
+(unknown code counts as a failure) → email not used by an existing user → box has an owner (else 503
+`not_ready`: HA would make the first user the owner/admin) → `provider.async_add_auth` (taken name →
+`username_taken`, counts as a failure) → `hass.auth.async_create_user(name, group_ids=["system-users"])` →
+credentials → link → assert not admin → mark invitation used + store `{user_id: email}` (saved before it
+counts; any failure after `async_add_auth` removes the user and the auth again). After the lock:
+`person.async_create_person`, best effort (a failure is logged, the answer is still 201).
+`500 internal_error` for anything unexpected (details only in the HA log). When the limiter trips, HA logs
+one warning "Customer onboarding paused …".
 
 ## Chunk 1 tasks
 
@@ -73,7 +77,7 @@ Any failure after `async_add_auth` removes the user and the auth again.
 - [ ] Run, see them fail; implement; run green. Commit `feat(onboarding): invitation book, code + field rules (card #55)`.
 
 ### Task 2: HA glue — `core/onboarding_ha.py` + views + actions
-**Files:** create `core/onboarding_ha.py` (`async_provision_user`, rollback), `core/onboarding_views.py`
+**Files:** create `core/onboarding_ha.py` (`HaAuthOps`: create/remove user, person), `core/onboarding_views.py`
 (`OnboardingCheckView`, `OnboardingRegisterView`), `onboarding_actions.py` (`setup_onboarding(hass, entry)`:
 store, book, views once, admin actions); modify `__init__.py` (call `setup_onboarding`), `services.yaml`,
 `translations/en.json` if needed; tests `tests/test_onboarding_views.py` (fake hass/auth: success path,
@@ -94,3 +98,6 @@ each error code, rollback on failure, rate limit, non-admin group) and `tests/te
 
 ## Progress log
 - 2026-12-20: spec approved (D1 A, D2 A, D3 chunks). Chunk 1 started on branch `thomas/cfGmIWDA-onboarding`.
+- 2026-12-20: chunk 1 code done: 326 pass / 4 skipped (Python 3.13, CI deps) + 6 real-HA tests (HA 2026.2.3).
+  Found by the real-HA test: HA makes the first non-system user the owner → register refuses on a box with no owner.
+  Code review: no critical/important; fixed save-before-mutate, username probing counted by the limiter, trip warning.

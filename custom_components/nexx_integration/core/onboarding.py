@@ -13,6 +13,7 @@ unknown codes are counted by ``FailureLimiter`` to stop guessing.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 import re
@@ -127,8 +128,14 @@ class FailureLimiter:
         return len(self._failures) >= self.max_failures
 
     def record(self, now: float) -> None:
-        self._trim(now)
+        was_blocked = self.blocked(now)
         self._failures.append(now)
+        if not was_blocked and self.blocked(now):
+            # Once per trip, so the installer can tell a block from a bug.
+            _LOGGER.warning(
+                "Customer onboarding paused for %d minutes: too many failed attempts",
+                int(self.window // 60),
+            )
 
 
 # ---- invitation book -------------------------------------------------------
@@ -191,11 +198,12 @@ class InvitationBook:
         raise OnboardingError("invalid_code", "This invitation code is not valid.")
 
     async def async_mark_used(self, inv_id: str, *, user_id: str, email: str, now: float) -> None:
-        record = self._data["invitations"][inv_id]
-        record["used_at"] = now
-        record["used_by"] = user_id
-        self._data["accounts"][user_id] = {"email": email}
-        await self._save()
+        # Save a copy first: if the save fails, memory still has the code unused.
+        data = copy.deepcopy(self._data)
+        data["invitations"][inv_id].update(used_at=now, used_by=user_id)
+        data["accounts"][user_id] = {"email": email}
+        await self._store.async_save(data)
+        self._data = data
 
     async def async_revoke(self, inv_id: str) -> bool:
         if self._data["invitations"].pop(inv_id, None) is None:
@@ -301,9 +309,14 @@ class Onboarding:
             existing = await self._auth.existing_user_ids()
             if self.book.email_in_use(fields["email"], existing_user_ids=existing):
                 raise OnboardingError("email_taken", "This email is already registered.", 409)
-            user_id = await self._auth.create_user(
-                name=fields["name"], username=fields["username"], password=fields["password"]
-            )
+            try:
+                user_id = await self._auth.create_user(
+                    name=fields["name"], username=fields["username"], password=fields["password"]
+                )
+            except OnboardingError as err:
+                if err.code == "username_taken":  # stops probing usernames with one valid code
+                    self._limiter.record(self._clock())
+                raise
             try:
                 await self.book.async_mark_used(
                     record["id"], user_id=user_id, email=fields["email"], now=self._clock()

@@ -364,6 +364,8 @@ async def test_register_rolls_back_when_saving_the_invite_fails():
     with pytest.raises(OSError):
         await svc.register({**GOOD, "code": token})
     assert auth.removed == [("u1", "ana.silva")] and auth.users == {}
+    assert book.find(token, now=T0)  # the invite is still usable for a retry
+    assert not book.email_in_use("ana@example.com", existing_user_ids={"u1"})
 
 
 async def test_register_create_failure_propagates_without_using_invite():
@@ -426,3 +428,36 @@ async def test_list_and_revoke_invitation():
     assert await svc.revoke_invitation(out["invitation_id"]) is True
     assert svc.list_invitations() == {"invitations": []}
     assert (await _raises(svc.check({"code": out["code"]}))).code == "invalid_code"
+
+
+async def test_two_registrations_with_one_code_only_one_wins():
+    import asyncio
+    auth = FakeAuth()
+    svc, book, _, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+    results = await asyncio.gather(
+        svc.register({**GOOD, "code": token}),
+        svc.register({**GOOD, "code": token, "username": "bob", "email": "bob@example.com"}),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert [r.code for r in results if isinstance(r, ob.OnboardingError)] == ["code_used"]
+    assert len(auth.users) == 1
+
+
+async def test_username_taken_counts_for_the_limiter():
+    auth = FakeAuth()
+    auth.users["u9"] = ("Old", "ana.silva", "pw")
+    svc, book, _, _ = await _service(auth, limiter=ob.FailureLimiter(max_failures=2, window=600))
+    token, _ = await _invite(svc, book)
+    for _ in range(2):
+        assert (await _raises(svc.register({**GOOD, "code": token}))).code == "username_taken"
+    assert (await _raises(svc.register({**GOOD, "code": token, "username": "free"}))).code == "rate_limited"
+
+
+def test_limiter_logs_once_when_it_trips(caplog):
+    lim = ob.FailureLimiter(max_failures=2, window=600)
+    with caplog.at_level("WARNING"):
+        for i in range(4):
+            lim.record(now=T0 + i)
+    assert len([r for r in caplog.records if "onboarding" in r.getMessage().lower()]) == 1
