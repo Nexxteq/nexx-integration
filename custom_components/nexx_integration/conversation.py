@@ -186,7 +186,7 @@ class HGAConversationEntity(
             # Call add-on with pushed tools. ha_token is minted from the user's
             # existing Nexxteq app login ("" when there is none: scene tools then
             # fail as before, HA-native tools still work via the llm_api).
-            response_text = await addon_client.conversation(
+            reply = await addon_client.conversation(
                 text=user_input.text,
                 conversation_id=conversation_id,
                 user_id=user_id,
@@ -202,7 +202,7 @@ class HGAConversationEntity(
 
             # Build response
             intent_response = intent.IntentResponse(language=user_input.language)
-            intent_response.async_set_speech(response_text)
+            intent_response.async_set_speech(reply.get("response", ""))
 
             return conversation.ConversationResult(
                 response=intent_response,

@@ -573,13 +573,16 @@ class HGAChatView(HomeAssistantView):
         {
             "text": "Turn on the lights",
             "conversation_id": "optional-uuid",
-            "context_metadata": {}
+            "context_metadata": {},
+            "client_capabilities": {"widgets": ["choice"]},  # optional
+            "widget_reply": {"widget_id": "w_1", "option_id": "2"}  # a tapped button
         }
 
         Response:
         {
             "response": "Done! I turned on the lights.",
-            "conversation_id": "generated-or-provided-id"
+            "conversation_id": "generated-or-provided-id",
+            "widgets": [...]  # only when there is something to show
         }
         """
         try:
@@ -700,7 +703,7 @@ class HGAChatView(HomeAssistantView):
                         or None
                     )
                 )
-                response_text = await self._runtime_data.addon_client.conversation(
+                reply = await self._runtime_data.addon_client.conversation(
                     text=text,
                     conversation_id=conversation_id,
                     user_id=user_id,
@@ -711,7 +714,10 @@ class HGAChatView(HomeAssistantView):
                     prior_native_exchanges=prior_exchanges,
                     messages=messages,
                     language=app_language,
+                    client_capabilities=data.get("client_capabilities"),
+                    widget_reply=data.get("widget_reply"),
                 )
+                response_text = reply.get("response", "")
 
                 _LOGGER.info(
                     "Chat response: %d chars for conversation %s",
@@ -719,10 +725,14 @@ class HGAChatView(HomeAssistantView):
                     conversation_id,
                 )
 
-                return web.json_response({
+                body = {
                     "response": response_text,
                     "conversation_id": conversation_id,
-                })
+                }
+                widgets = reply.get("widgets")
+                if widgets and isinstance(widgets, list):
+                    body["widgets"] = widgets
+                return web.json_response(body)
 
             finally:
                 # Unregister LLM API after conversation completes

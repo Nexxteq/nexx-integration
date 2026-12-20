@@ -42,6 +42,7 @@ _STUBS: dict[str, dict] = {
     "homeassistant.exceptions": {
         "HomeAssistantError": type("HomeAssistantError", (Exception,), {})},
     "homeassistant.helpers": {},
+    "homeassistant.helpers.aiohttp_client": {"async_get_clientsession": None},
     "homeassistant.helpers.entity_registry": {"async_get": None},
     "homeassistant.helpers.llm": {},
     "homeassistant.helpers.recorder": {"get_instance": None,
