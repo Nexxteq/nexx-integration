@@ -20,7 +20,7 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 |---|---|---|---|
 | 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | done (box-tested v1.7.0-dev.55.1) |
 | 2 | nexxteq-mobile | Join flow: "I have an invitation" on login, or the invitation link (universal/app link `app.nexxteq.com/join#h=&c=`, Q2 = B) → home address + code → create account → normal HA login. Server files in `docs/onboarding/` | done (box-tested 2026-12-20, branch `thomas/cfGmIWDA-onboarding` in nexx-app). Links work once the owner serves the files (see `docs/onboarding/README.md`) |
-| 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | in progress |
+| 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | done (2026-12-20; "forgot password" entry comes with chunk 4) |
 | 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
 | 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | not started |
 | 6 | all | Installer docs, rollback notes, CLAUDE.md updates | not started |
@@ -112,3 +112,7 @@ each error code, rollback on failure, rate limit, non-admin group) and `tests/te
   the iOS simulator: typed address + code → check → username taken shown → account created → HA login_flow as that
   user OK, not admin/owner, admin calls 401. Found: the failure limiter is global, so 10 bad codes in 10 min pause
   valid codes too (accepted design of chunk 1; revisit in chunk 5 if needed).
+- 2026-12-20: chunk 3 done (nexx-app): Profile shows the home + "Change password" (HA's own WS command, current password
+  required). Live as the non-admin test user: wrong current → `invalid_current_password`; right → old password no longer
+  logs in, new one does. Note: HA keeps other sessions signed in after a password change (refresh tokens stay); the
+  recovery reset (chunk 4) signs out every device as the spec says. 1890 app tests pass; review fixes applied.
