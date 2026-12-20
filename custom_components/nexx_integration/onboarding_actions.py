@@ -25,7 +25,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
 from .const import DEFAULT_NEXX_API_URL, DOMAIN
-from .core.notify import get_access_token, post_send
+from .core.notify import NotifyError, get_access_token, post_send
 from .core.onboarding import (
     STORE_KEY,
     STORE_VERSION,
@@ -81,7 +81,9 @@ async def setup_onboarding(
                 {"email": email, "code": code, "language": language},
                 path=RECOVERY_EMAIL_PATH,
             )
-        except Exception as err:  # never the address or the code in the log
+        except NotifyError as err:  # HTTP status + Nexx API's answer; never the address or the code
+            _LOGGER.warning("Password recovery: could not send the code email: %s", err)
+        except Exception as err:
             _LOGGER.warning("Password recovery: could not send the code email: %s", type(err).__name__)
 
     async def _send_code(email: str, code: str, language: str) -> None:

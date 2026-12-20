@@ -62,7 +62,7 @@ async def post_send(
         ) as resp:
             if resp.status >= 400:
                 detail = (await resp.text())[:200]
-                raise NotifyError(f"Nexx API refused the notification (HTTP {resp.status}): {detail}")
+                raise NotifyError(f"Nexx API refused the request (HTTP {resp.status}): {detail}")
     except aiohttp.ClientError as err:
         raise NotifyError(f"Could not reach the Nexx API: {err}") from err
     except asyncio.TimeoutError as err:
