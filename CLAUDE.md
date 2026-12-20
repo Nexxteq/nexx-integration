@@ -233,6 +233,8 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `/api/hga/timer_cleanup` | POST | Privileged | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
 | `/api/nexx/onboarding/check` | POST | **None** (code + global failure limit) | `OnboardingCheckView` | Customer onboarding (card #55): is this invitation code usable? `{valid, expires_at}` |
 | `/api/nexx/onboarding/register` | POST | **None** (code + global failure limit) | `OnboardingRegisterView` | Creates a **non-admin** HA user (+ person) from an invitation. Contract + error codes: `docs/superpowers/plans/2026-12-20-cfGmIWDA-onboarding.md` |
+| `/api/nexx/onboarding/recover` | POST | **None** (always 202, global request cap) | `OnboardingRecoverView` | Forgot password: emails a 6-digit code to an onboarded account (in the background, via Nexx API → relay). Never says whether the email exists |
+| `/api/nexx/onboarding/reset` | POST | **None** (code + global failure limit) | `OnboardingResetView` | Sets the new password with the code, removes every refresh token of that user. `{username}` |
 | `/api/nexx_api/{path:.*}` | GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS | Yes | `NexxApiProxyView` | Authenticated streaming reverse-proxy to the Nexx API add-on (single HA URL, no `*-api` subdomain). Forwards `Authorization`, strips hop-by-hop headers, 502 on upstream error. |
 
 ---
@@ -252,9 +254,9 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `core/ha_primitives.py` | 9 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
-| `core/onboarding.py` | Customer onboarding logic, no HA imports: invitation codes (stored as SHA-256 in HA `Store` `nexx_integration.onboarding`, private), field rules, global `FailureLimiter` (10 failures / 10 min), `Onboarding` service (check/register/admin actions). |
+| `core/onboarding.py` | Customer onboarding logic, no HA imports: invitation codes (stored as SHA-256 in HA `Store` `nexx_integration.onboarding`, private), field rules, global `FailureLimiter` (10 failures / 10 min), `Onboarding` service (check/register/admin actions), `Recovery` (forgot password: codes in memory as SHA-256). Installer guide: `docs/onboarding/installer.md`. |
 | `core/onboarding_ha.py` | `HaAuthOps`: the HA-internal auth calls that create/remove a customer user (same calls as HA's Users screen). Refuses on a box without an owner. Pinned by `tests/test_onboarding_real_ha.py` (needs real HA; skipped in CI). |
-| `core/onboarding_views.py` | The two unauthenticated onboarding views. |
+| `core/onboarding_views.py` | The four unauthenticated onboarding views (check, register, recover, reset). |
 | `onboarding_actions.py` | `setup_onboarding`: store, views, admin-only actions `create_invitation` / `list_invitations` / `revoke_invitation` (response data). Wrapped in try/except in setup so it can't break chat. |
 | `manifest.json` | Integration metadata. Version 1.6.1. Dependencies: `conversation`, `http`. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled). |
 

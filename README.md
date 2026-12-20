@@ -52,6 +52,11 @@ All provider credentials (OpenAI, Deepgram, LiveKit, …) live in the **Nexx
 Conversation add-on's** configuration, not here. This integration only needs to
 know where the add-on is.
 
+## Customer accounts
+
+Invite customers to create their own non-admin account from the Nexxteq app (action
+`nexx_integration.create_invitation`). Guide: [docs/onboarding/installer.md](docs/onboarding/installer.md).
+
 ## API access (single URL)
 
 The Nexx mobile app reaches the **Nexx API** add-on *through* this integration,
