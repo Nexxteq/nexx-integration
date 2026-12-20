@@ -14,6 +14,7 @@ from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 from homeassistant.components.recorder import history as recorder_history
 from homeassistant.components.recorder import statistics as recorder_statistics
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -28,6 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # A year of hours, for energy worked out from a power sensor. Only stops a runaway query.
 MAX_BUCKETS = 9000
+_SHORTEST_S = {"hour": 3600, "day": 23 * 3600, "week": 167 * 3600, "month": 28 * 86400}
 CLIMATE_PREFIX = "climate."
 CLIMATE_ATTRIBUTE = "current_temperature"
 
@@ -35,7 +37,7 @@ CLIMATE_ATTRIBUTE = "current_temperature"
 def _exposed(hass: HomeAssistant, entity_id: str) -> bool:
     try:
         return bool(async_should_expose(hass, CONVERSATION_DOMAIN, entity_id))
-    except KeyError:  # the exposure store is not ready yet
+    except (KeyError, ValueError):  # the exposure store is not ready yet; an external statistic
         return False
 
 
@@ -81,6 +83,20 @@ async def _energy_sources(hass: HomeAssistant) -> dict[str, list[str]]:
     return ids
 
 
+async def _readable(hass: HomeAssistant, ids: list[str], home_power: bool) -> list[str]:
+    """The ids the assistant may read: exposed entities, the Energy dashboard's meters and, with
+    ``home_power``, power sensors (the home's, which the Nexx API's configuration names)."""
+    hidden = {i for i in ids if not _exposed(hass, i)}
+    if hidden:
+        hidden -= {i for found in (await _energy_sources(hass)).values() for i in found}
+    if hidden and home_power:
+        rows = await recorder_statistics.async_list_statistic_ids(hass, hidden)
+        hidden -= {row["statistic_id"] for row in rows if row.get("unit_class") == "power"}
+    if hidden:
+        _LOGGER.warning("Statistics asked for %d entities that are not exposed: left out", len(hidden))
+    return [i for i in ids if i not in hidden]
+
+
 async def list_statistics(
     hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
 ) -> dict[str, Any]:
@@ -100,9 +116,9 @@ async def list_statistics(
         for state in hass.states.async_all():
             entity_id = state.entity_id
             row = statistics.get(entity_id)
-            climate = (
-                entity_id.startswith(CLIMATE_PREFIX)
-                and state.attributes.get(CLIMATE_ATTRIBUTE) is not None
+            # One that is offline has no reading now, but it has a history.
+            climate = entity_id.startswith(CLIMATE_PREFIX) and (
+                state.state == STATE_UNAVAILABLE or state.attributes.get(CLIMATE_ATTRIBUTE) is not None
             )
             if (row is None and not climate) or not _exposed(hass, entity_id):
                 continue
@@ -127,6 +143,11 @@ async def list_statistics(
 def _local_time(value: Any, tz: tzinfo) -> datetime:
     when = datetime.fromisoformat(str(value))
     return when.replace(tzinfo=tz) if when.tzinfo is None else when.astimezone(tz)
+
+
+def _known(values: list[float | None]) -> list[float | None] | None:
+    """None for a list of only None: a wind direction has a mean and no minimum or maximum."""
+    return values if any(v is not None for v in values) else None
 
 
 async def _climate_series(
@@ -157,7 +178,8 @@ async def _climate_series(
 async def query_statistics(
     hass: HomeAssistant, tool_args: dict[str, Any], ha_token: str = ""
 ) -> dict[str, Any]:
-    """Values over time for some of the ids that ``list_statistics`` returns.
+    """Values over time for some of the ids that ``list_statistics`` returns. An id the
+    assistant may not read is left out, like one with no data.
 
     Args (in tool_args):
         ids: statistic ids or climate entity ids
@@ -165,6 +187,7 @@ async def query_statistics(
             is not included, and is at most now.
         period: "hour", "day", "week" or "month"
         units: optional {unit class: unit}, e.g. {"energy": "kWh"}
+        home_power: the ids are the home's power sensors, which need not be exposed
 
     Returns every interval's start in local time (``starts``) and per id ``values``
     (a meter's change or a reading's mean), ``min`` and ``max``, with None where nothing
@@ -182,17 +205,21 @@ async def query_statistics(
     now = dt_util.now()
     try:
         start = _local_time(tool_args.get("start"), tz)
-        end = min(_local_time(tool_args["end"], tz) if tool_args.get("end") else now, now)
-    except ValueError:
+        end = _local_time(tool_args["end"], tz) if tool_args.get("end") else now
+        # In seconds: two times of one zone are compared by the clock, which goes back in October.
+        end = min(end, now, key=datetime.timestamp)
+        seconds = end.timestamp() - start.timestamp()
+    except (ValueError, OverflowError):
         return _error("start and end must be ISO times, e.g. 2026-12-01T00:00")
-    if start >= end:
+    if seconds <= 0:
         return _error("start must be before end and in the past")
+    if seconds / _SHORTEST_S[period] > MAX_BUCKETS:
+        return _error("too many intervals: use a longer period")
     starts = bucket_starts(start, end, period, tz)
-    if len(starts) > MAX_BUCKETS:
-        return _error(f"too many intervals ({len(starts)}): use a longer period")
 
     try:
         series: dict[str, dict[str, Any]] = {}
+        ids = await _readable(hass, ids, tool_args.get("home_power") is True)
         statistic_ids = {i for i in ids if not i.startswith(CLIMATE_PREFIX)}
         if statistic_ids:
             series = await _recorded_series(
@@ -206,13 +233,13 @@ async def query_statistics(
         _LOGGER.exception("Error querying statistics")
         return _error(str(err))
 
-    partial = bucket_end(starts[-1], period, tz) > now
+    partial = bucket_end(starts[-1], period, tz).timestamp() > now.timestamp()
     if partial and series and len(starts) > 1 and all(s["values"][-1] is None for s in series.values()):
         # The recorder writes an hour when it is over, so the current one is never there.
         starts, partial = starts[:-1], False
         for found in series.values():
             for key in ("values", "min", "max"):
-                found[key] = found[key][:-1]
+                found[key] = found[key] and found[key][:-1]  # a meter has no min and max
     return _success({
         "period": period,
         "starts": [s.isoformat() for s in starts],
@@ -244,12 +271,13 @@ async def _recorded_series(
         values = align(found, starts, "change" if total else "mean")
         if all(v is None for v in values):
             continue
+
         unit = (units or {}).get(meta.get("unit_class") or "") or meta.get("display_unit_of_measurement")
         series[statistic_id] = {
             "unit": unit,
             "total": total,
             "values": values,
-            "min": None if total else align(found, starts, "min"),
-            "max": None if total else align(found, starts, "max"),
+            "min": None if total else _known(align(found, starts, "min")),
+            "max": None if total else _known(align(found, starts, "max")),
         }
     return series

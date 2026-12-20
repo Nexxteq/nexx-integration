@@ -35,6 +35,7 @@ _STUBS: dict[str, dict] = {
     "homeassistant.components.homeassistant.exposed_entities": {"async_should_expose": None},
     "homeassistant.config": {"AUTOMATION_CONFIG_PATH": "automations.yaml"},
     "homeassistant.const": {
+        "STATE_UNAVAILABLE": "unavailable",
         "ATTR_FRIENDLY_NAME": "friendly_name",
         "SERVICE_RELOAD": "reload",
         "Platform": types.SimpleNamespace(CONVERSATION="conversation"),
