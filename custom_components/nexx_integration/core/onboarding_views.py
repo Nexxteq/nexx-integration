@@ -2,6 +2,8 @@
 
 POST /api/nexx/onboarding/check     {code}                                  -> 200
 POST /api/nexx/onboarding/register  {code, name, email, username, password} -> 201
+POST /api/nexx/onboarding/recover   {email, language?}                      -> 202 {sent}
+POST /api/nexx/onboarding/reset     {email, code, password}                 -> 200 {username}
 Errors: {"error": text, "code": stable code}. Contract: the card's feature plan.
 
 Registered once per process (HA never removes views), so they read the live
@@ -28,6 +30,7 @@ def _error(status: int, code: str, message: str) -> web.Response:
 
 class _OnboardingView(HomeAssistantView):
     requires_auth = False  # the caller has no account yet; codes + limiter protect it
+    _service = "onboarding"  # key in hass.data[DOMAIN]
     _action = ""
     _ok_status = 200
 
@@ -35,7 +38,7 @@ class _OnboardingView(HomeAssistantView):
         self._hass = hass
 
     async def post(self, request: web.Request) -> web.Response:
-        service = self._hass.data.get(DOMAIN, {}).get("onboarding")
+        service = self._hass.data.get(DOMAIN, {}).get(self._service)
         if service is None:
             return _error(503, "not_ready", "Onboarding is not available right now.")
         try:
@@ -63,3 +66,18 @@ class OnboardingRegisterView(_OnboardingView):
     name = "api:nexx:onboarding:register"
     _action = "register"
     _ok_status = 201
+
+
+class OnboardingRecoverView(_OnboardingView):
+    url = "/api/nexx/onboarding/recover"
+    name = "api:nexx:onboarding:recover"
+    _service = "recovery"
+    _action = "recover"
+    _ok_status = 202
+
+
+class OnboardingResetView(_OnboardingView):
+    url = "/api/nexx/onboarding/reset"
+    name = "api:nexx:onboarding:reset"
+    _service = "recovery"
+    _action = "reset"

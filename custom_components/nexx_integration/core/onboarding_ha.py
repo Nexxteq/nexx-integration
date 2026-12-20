@@ -1,4 +1,4 @@
-"""HA auth calls for onboarding (card #55): create / remove a customer user.
+"""HA auth calls for onboarding (card #55): create / remove a customer user, reset a password.
 
 There is no public HA API that lets a non-admin create a user, so this uses
 the same internal calls as HA's own Users screen (websocket handlers
@@ -63,6 +63,25 @@ class HaAuthOps:
             await self._provider().async_remove_auth(username)
         except InvalidUser:
             pass  # already gone with the user
+
+    async def set_password(self, user_id: str, password: str) -> str:
+        """New password for the user's username login (forgot password). Returns the username."""
+        user = await self._hass.auth.async_get_user(user_id)
+        username = next(
+            (c.data.get("username") for c in (user.credentials if user else [])
+             if c.auth_provider_type == "homeassistant"),
+            None,
+        )
+        if not username:  # no username login: nothing to recover
+            raise OnboardingError("invalid_code", "This code is not valid.")
+        await self._provider().async_change_password(username, password)
+        return username
+
+    async def revoke_sessions(self, user_id: str) -> None:
+        """Sign the user out everywhere (every refresh token, so every app/browser)."""
+        user = await self._hass.auth.async_get_user(user_id)
+        for token in list(user.refresh_tokens.values()) if user else []:
+            self._hass.auth.async_remove_refresh_token(token)
 
     async def add_person(self, name: str, user_id: str) -> None:
         if "person" not in self._hass.config.components:

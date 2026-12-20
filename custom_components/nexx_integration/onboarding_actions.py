@@ -4,6 +4,8 @@ Admin actions (HA admins only, response data shown in Developer tools → Action
 - nexx_integration.create_invitation  -> {invitation_id, code, link, expires_at}
 - nexx_integration.list_invitations   -> {invitations: [...]} (open ones)
 - nexx_integration.revoke_invitation
+Forgot password: /api/nexx/onboarding/recover + reset; the code email goes
+HA -> Nexx API /api/email/recovery-code -> push relay -> email service.
 Logic: core/onboarding.py. HA auth calls: core/onboarding_ha.py.
 """
 from __future__ import annotations
@@ -16,18 +18,33 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
-from .core.onboarding import STORE_KEY, STORE_VERSION, InvitationBook, Onboarding
+from .const import DEFAULT_NEXX_API_URL, DOMAIN
+from .core.notify import get_access_token, post_send
+from .core.onboarding import (
+    STORE_KEY,
+    STORE_VERSION,
+    FailureLimiter,
+    InvitationBook,
+    Onboarding,
+    Recovery,
+)
 from .core.onboarding_ha import HaAuthOps
-from .core.onboarding_views import OnboardingCheckView, OnboardingRegisterView
+from .core.onboarding_views import (
+    OnboardingCheckView,
+    OnboardingRecoverView,
+    OnboardingRegisterView,
+    OnboardingResetView,
+)
 
 SERVICE_CREATE = "create_invitation"
 SERVICE_LIST = "list_invitations"
 SERVICE_REVOKE = "revoke_invitation"
+RECOVERY_EMAIL_PATH = "/api/email/recovery-code"
 
 CREATE_SCHEMA = vol.Schema(
     {
@@ -46,10 +63,25 @@ async def setup_onboarding(
     # private=True: the file is readable by HA only (holds hashes + emails).
     book = InvitationBook(Store(hass, STORE_VERSION, STORE_KEY, private=True))
     await book.async_load()
-    service = Onboarding(book, HaAuthOps(hass))
+    auth = HaAuthOps(hass)
+    limiter = FailureLimiter()  # wrong codes of both kinds count together
+    service = Onboarding(book, auth, limiter=limiter)
     domain_data["onboarding"] = service
-    register_once(OnboardingCheckView(hass))
-    register_once(OnboardingRegisterView(hass))
+
+    async def _send_code(email: str, code: str, language: str) -> None:
+        nexx_api_url = domain_data.get("nexx_api_url", DEFAULT_NEXX_API_URL)
+        await post_send(
+            async_get_clientsession(hass),
+            nexx_api_url,
+            await get_access_token(hass),
+            {"email": email, "code": code, "language": language},
+            path=RECOVERY_EMAIL_PATH,
+        )
+
+    recovery = Recovery(book, auth, _send_code, limiter=limiter)
+    domain_data["recovery"] = recovery
+    for view in (OnboardingCheckView, OnboardingRegisterView, OnboardingRecoverView, OnboardingResetView):
+        register_once(view(hass))
 
     async def _create(call: ServiceCall) -> dict:
         ha_url = call.data.get("ha_url")
@@ -86,5 +118,7 @@ async def setup_onboarding(
             hass.services.async_remove(DOMAIN, name)
         if domain_data.get("onboarding") is service:
             domain_data.pop("onboarding")
+        if domain_data.get("recovery") is recovery:
+            domain_data.pop("recovery")
 
     entry.async_on_unload(_unload)

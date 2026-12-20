@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import hmac
 import logging
 import re
 import secrets
@@ -234,6 +235,13 @@ class InvitationBook:
             for user_id, account in self._data["accounts"].items()
         )
 
+    def user_for_email(self, email: str, *, existing_user_ids: set[str]) -> str | None:
+        """The user id that registered with this email, if that user still exists."""
+        for user_id, account in self._data["accounts"].items():
+            if user_id in existing_user_ids and account.get("email") == email:
+                return user_id
+        return None
+
     def _prune(self, now: float) -> None:
         invitations = self._data["invitations"]
         for inv_id in [i for i, r in invitations.items() if now >= r["expires_at"] + PRUNE_AFTER]:
@@ -337,3 +345,122 @@ class Onboarding:
         except Exception:  # the account works without a person; HA shows it in Settings
             _LOGGER.warning("Onboarding: could not create the person for a new user", exc_info=True)
         return {"username": fields["username"]}
+
+
+# ---- forgot password -------------------------------------------------------
+
+RECOVERY_CODE_TTL = 15 * 60
+RECOVERY_MAX_TRIES = 5
+RECOVERY_SENDS_PER_HOUR = 3
+RECOVER_MAX_REQUESTS = 20  # all callers together, per RECOVER_WINDOW
+RECOVER_WINDOW = 600
+_RECOVERY_CODE_RE = re.compile(r"^\d{6}$")
+_LANGUAGES = ("en", "pt")
+
+
+def _email_field(body: Any) -> str:
+    email = body["email"].strip().lower()
+    if len(email) > 254 or not _EMAIL_RE.match(email):
+        raise OnboardingError("invalid_email", "Enter a valid email address.")
+    return email
+
+
+class RecoveryAuthOps(Protocol):
+    """What recovery needs from HA auth (real one: onboarding_ha.HaAuthOps)."""
+
+    async def existing_user_ids(self) -> set[str]: ...
+    async def set_password(self, user_id: str, password: str) -> str: ...
+    async def revoke_sessions(self, user_id: str) -> None: ...
+
+
+class Recovery:
+    """recover / reset: a 6-digit code by email, then a new password.
+
+    Only accounts made through onboarding have an email, so only they can
+    recover. Codes live in memory (a restart voids them) as SHA-256 only.
+    ``recover`` answers the same whether or not the email is known.
+    """
+
+    def __init__(
+        self,
+        book: InvitationBook,
+        auth: RecoveryAuthOps,
+        send_code: Callable[[str, str, str], Any],
+        limiter: FailureLimiter | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._book = book
+        self._auth = auth
+        self._send = send_code
+        self._limiter = limiter or FailureLimiter()
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._codes: dict[str, dict[str, Any]] = {}  # user_id -> {hash, expires, tries}
+        self._sends: dict[str, deque[float]] = {}  # user_id -> send times (last hour)
+        self._requests: deque[float] = deque()
+
+    async def recover(self, body: Any) -> dict[str, bool]:
+        if not isinstance(body, dict) or not isinstance(body.get("email"), str):
+            raise OnboardingError("invalid_request", "Expected an email.")
+        email = _email_field(body)
+        language = body.get("language") if body.get("language") in _LANGUAGES else "en"
+        now = self._clock()
+        while self._requests and self._requests[0] <= now - RECOVER_WINDOW:
+            self._requests.popleft()
+        if len(self._requests) >= RECOVER_MAX_REQUESTS:
+            raise OnboardingError("rate_limited", "Too many attempts. Try again in a few minutes.", 429)
+        self._requests.append(now)
+
+        async with self._lock:
+            user_id = self._book.user_for_email(email, existing_user_ids=await self._auth.existing_user_ids())
+            if user_id is None:
+                return {"sent": True}
+            sends = self._sends.setdefault(user_id, deque())
+            while sends and sends[0] <= now - 3600:
+                sends.popleft()
+            if len(sends) >= RECOVERY_SENDS_PER_HOUR:
+                return {"sent": True}
+            sends.append(now)
+            code = f"{secrets.randbelow(10**6):06d}"
+            self._codes[user_id] = {"hash": hash_secret(code), "expires": now + RECOVERY_CODE_TTL, "tries": 0}
+        try:
+            await self._send(email, code, language)
+        except Exception:  # the caller must not learn whether the email exists
+            _LOGGER.warning("Password recovery: could not send the code email", exc_info=True)
+        return {"sent": True}
+
+    async def reset(self, body: Any) -> dict[str, str]:
+        if not isinstance(body, dict) or not all(
+            isinstance(body.get(f), str) for f in ("email", "code", "password")
+        ):
+            raise OnboardingError("invalid_request", "Expected email, code and password.")
+        email = _email_field(body)
+        code = body["code"].strip()
+        password = body["password"]
+        if not 8 <= len(password) <= 256:
+            raise OnboardingError("weak_password", "Password must be at least 8 characters.")
+        now = self._clock()
+        if self._limiter.blocked(now):
+            raise OnboardingError("rate_limited", "Too many attempts. Try again in a few minutes.", 429)
+
+        async with self._lock:
+            user_id = self._book.user_for_email(email, existing_user_ids=await self._auth.existing_user_ids())
+            entry = self._codes.get(user_id) if user_id else None
+            if entry is not None and now >= entry["expires"]:
+                del self._codes[user_id]
+                raise OnboardingError("code_expired", "This code has expired. Ask for a new one.", 410)
+            if (
+                entry is None
+                or not _RECOVERY_CODE_RE.match(code)
+                or not hmac.compare_digest(entry["hash"], hash_secret(code))
+            ):
+                if entry is not None:
+                    entry["tries"] += 1
+                    if entry["tries"] >= RECOVERY_MAX_TRIES:
+                        del self._codes[user_id]
+                self._limiter.record(now)
+                raise OnboardingError("invalid_code", "This code is not valid.")
+            del self._codes[user_id]  # single use, also if what follows fails
+            username = await self._auth.set_password(user_id, password)
+            await self._auth.revoke_sessions(user_id)
+        return {"username": username}

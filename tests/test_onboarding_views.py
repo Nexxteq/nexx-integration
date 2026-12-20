@@ -126,3 +126,37 @@ async def test_unexpected_error_is_500_without_details():
     status, body = _json(resp)
     assert (status, body["code"]) == (500, "internal_error")
     assert "secret" not in json.dumps(body)
+
+
+class FakeRecovery:
+    def __init__(self):
+        self.calls = []
+
+    async def recover(self, body):
+        self.calls.append(("recover", body))
+        return {"sent": True}
+
+    async def reset(self, body):
+        self.calls.append(("reset", body))
+        return {"username": "ana"}
+
+
+def test_recovery_views_on_the_contract_urls():
+    assert views.OnboardingRecoverView.url == "/api/nexx/onboarding/recover"
+    assert views.OnboardingResetView.url == "/api/nexx/onboarding/reset"
+    assert views.OnboardingRecoverView.requires_auth is False
+    assert views.OnboardingResetView.requires_auth is False
+
+
+async def test_recover_is_202_and_reset_200_from_the_recovery_service():
+    rec = FakeRecovery()
+    hass = types.SimpleNamespace(data={"nexx_integration": {"recovery": rec}})
+    assert _json(await views.OnboardingRecoverView(hass).post(FakeRequest({"email": "a@b.cd"}))) == (202, {"sent": True})
+    assert _json(await views.OnboardingResetView(hass).post(FakeRequest({"email": "a@b.cd"}))) == (200, {"username": "ana"})
+    assert [c[0] for c in rec.calls] == ["recover", "reset"]
+
+
+async def test_recover_without_recovery_service_is_503():
+    hass = types.SimpleNamespace(data={"nexx_integration": {"onboarding": FakeService()}})
+    status, body = _json(await views.OnboardingRecoverView(hass).post(FakeRequest({"email": "a@b.cd"})))
+    assert (status, body["code"]) == (503, "not_ready")

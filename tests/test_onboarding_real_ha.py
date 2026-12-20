@@ -124,6 +124,33 @@ def test_box_without_owner_refuses(tmp_path):
     _run(tmp_path, scenario, owner=False)
 
 
+def test_set_password_and_revoke_sessions(tmp_path):
+    async def scenario(hass, ops):
+        user_id = await ops.create_user(name="Ana", username="ana", password="correct horse")
+        user = await hass.auth.async_get_user(user_id)
+        client = await hass.auth.async_create_refresh_token(user, client_id="https://app.example/")
+        assert await ops.set_password(user_id, "brand new pw") == "ana"
+        await _provider(hass).async_validate_login("ana", "brand new pw")
+        from homeassistant.auth.providers.homeassistant import InvalidAuth
+        with pytest.raises(InvalidAuth):
+            await _provider(hass).async_validate_login("ana", "correct horse")
+        await ops.revoke_sessions(user_id)
+        assert hass.auth.async_get_refresh_token(client.id) is None
+        assert (await hass.auth.async_get_user(user_id)).refresh_tokens == {}
+
+    _run(tmp_path, scenario)
+
+
+def test_set_password_without_username_login_refuses(tmp_path):
+    async def scenario(hass, ops):
+        owner = (await hass.auth.async_get_users())[0]  # no credentials linked
+        with pytest.raises(ob.OnboardingError) as err:
+            await ops.set_password(owner.id, "brand new pw")
+        assert err.value.code == "invalid_code"
+
+    _run(tmp_path, scenario)
+
+
 def _load_actions():
     """Load onboarding_actions.py + what it imports, without the package __init__ (LiveKit etc.)."""
     import types
@@ -134,6 +161,7 @@ def _load_actions():
         sys.modules[name] = mod
     for name, rel in (
         ("nexx_full.const", "const.py"),
+        ("nexx_full.core.notify", "core/notify.py"),
         ("nexx_full.core.onboarding", "core/onboarding.py"),
         ("nexx_full.core.onboarding_ha", "core/onboarding_ha.py"),
         ("nexx_full.core.onboarding_views", "core/onboarding_views.py"),
@@ -164,7 +192,10 @@ def test_actions_end_to_end_with_real_store_and_admin_check(tmp_path):
         assert owner.is_admin
         views, entry = [], _Entry()
         await actions.setup_onboarding(hass, entry, views.append)
-        assert [v.url for v in views] == ["/api/nexx/onboarding/check", "/api/nexx/onboarding/register"]
+        assert [v.url for v in views] == [
+            "/api/nexx/onboarding/check", "/api/nexx/onboarding/register",
+            "/api/nexx/onboarding/recover", "/api/nexx/onboarding/reset",
+        ]
 
         out = await hass.services.async_call(
             "nexx_integration", "create_invitation", {"ha_url": "https://home.example.com", "note": "t"},
@@ -195,9 +226,29 @@ def test_actions_end_to_end_with_real_store_and_admin_check(tmp_path):
         raw = (tmp_path / ".storage" / "nexx_integration.onboarding").read_text()
         assert out["code"].replace("-", "") not in raw and "a@b.cd" in raw
 
+        # forgot password: the code goes to the Nexx API (faked here), then reset works
+        sent = []
+
+        async def fake_post(session, url, token, body, timeout=15, path=""):
+            sent.append((url, path, body))
+
+        actions.post_send = fake_post
+        actions.async_get_clientsession = lambda hass: None
+        recovery = hass.data["nexx_integration"]["recovery"]
+        assert await recovery.recover({"email": "A@b.cd", "language": "pt"}) == {"sent": True}
+        assert len(sent) == 1
+        url, path, body = sent[0]
+        assert path == "/api/email/recovery-code"
+        assert body["email"] == "a@b.cd" and body["language"] == "pt" and len(body["code"]) == 6
+        assert await recovery.reset({"email": "a@b.cd", "code": body["code"], "password": "brand new pw"}) == {
+            "username": "ana"
+        }
+        await _provider(hass).async_validate_login("ana", "brand new pw")
+
         for fn in entry.unloads:
             fn()
         assert not hass.services.has_service("nexx_integration", "create_invitation")
         assert "onboarding" not in hass.data["nexx_integration"]
+        assert "recovery" not in hass.data["nexx_integration"]
 
     _run(tmp_path, scenario)
