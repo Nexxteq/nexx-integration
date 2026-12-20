@@ -19,8 +19,8 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 | # | Repo | Scope | Status |
 |---|---|---|---|
 | 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | done (box-tested v1.7.0-dev.55.1) |
-| 2 | nexxteq-mobile | Join flow: link `app.nexxteq.com/join#h=&c=` → static page → `nexxteq://join#…`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | waiting for owner (design `docs/onboarding/join-flow-preview.png`, `/join` page `docs/onboarding/join.html` on app.nexxteq.com) |
-| 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | not started |
+| 2 | nexxteq-mobile | Join flow: "I have an invitation" on login, or the invitation link (universal/app link `app.nexxteq.com/join#h=&c=`, Q2 = B) → home address + code → create account → normal HA login. Server files in `docs/onboarding/` | done (box-tested 2026-12-20, branch `thomas/cfGmIWDA-onboarding` in nexx-app). Links work once the owner serves the files (see `docs/onboarding/README.md`) |
+| 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | in progress |
 | 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
 | 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | not started |
 | 6 | all | Installer docs, rollback notes, CLAUDE.md updates | not started |
@@ -106,3 +106,9 @@ each error code, rollback on failure, rate limit, non-admin group) and `tests/te
   Box reset by restoring the config backup (the HA MCP cannot delete users).
 - 2026-12-20: link moved to the #fragment (token never reaches a web server log); unit-tested, goes on the box with the next dev tag.
   Chunk 2 prepared: app preview + static `/join` page. Asked the owner: design OK? put `/join` on app.nexxteq.com?
+- 2026-12-20: chunk 2 done. Owner: designs approved, links = universal/app links (B). App (nexx-app `thomas/cfGmIWDA-onboarding`):
+  login link, code page, account page, done page, link listener (signed-in users only get "sign out first"), en+pt;
+  1881 app tests pass. Integration: no link for a non-https home (`link: null`). Live on the box (v1.7.0-dev.55.2) from
+  the iOS simulator: typed address + code → check → username taken shown → account created → HA login_flow as that
+  user OK, not admin/owner, admin calls 401. Found: the failure limiter is global, so 10 bad codes in 10 min pause
+  valid codes too (accepted design of chunk 1; revisit in chunk 5 if needed).
