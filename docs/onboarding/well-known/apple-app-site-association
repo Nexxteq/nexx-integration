@@ -1,0 +1,12 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["N24FFXYYPV.com.nexxteq.app"],
+        "components": [
+          { "/": "/join", "comment": "Customer invitation link (card #55)" }
+        ]
+      }
+    ]
+  }
+}

@@ -3,7 +3,10 @@
   Customer invitation landing page (card #55). Serve at https://app.nexxteq.com/join
   The invitation is in the #fragment (h = the home's address, c = the one-time code).
   Browsers never send a fragment to the server, so it is not in any server log.
-  This page only hands it to the Nexxteq app (nexxteq://join#...). No cookies, no tracking.
+  With the app installed, iOS/Android open the app directly (universal / app links,
+  files in well-known/), so this page shows only when the app is missing or the link
+  was opened inside another app's browser. On iOS it then hands the link to the app
+  (nexxteq://join#...). No cookies, no tracking.
 -->
 <html lang="en">
 <head>
@@ -34,6 +37,13 @@
     document.getElementById("open").setAttribute("href", target);
     if (hash.indexOf("c=") === -1) {
       document.getElementById("msg").textContent = "This invitation link is incomplete. Ask your installer for a new one.";
+      return;
+    }
+    // Android: nexxteq:// belongs to the login redirect, so no hand-off there;
+    // a verified app link already opens the app when it is installed.
+    if (/android/i.test(navigator.userAgent)) {
+      document.getElementById("open").style.display = "none";
+      document.getElementById("msg").textContent = "Install the Nexxteq app, then open this link again.";
       return;
     }
     window.location.href = target;
