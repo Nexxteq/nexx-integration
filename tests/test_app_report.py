@@ -114,8 +114,8 @@ def test_anything_free_text_is_refused():
         {**GOOD, "status": 99},
         {**GOOD, "status": True},
         {**GOOD, "method": "post it"},
-        {**GOOD, "app_version": "1.9 (Ana's phone)"},
-        {**GOOD, "app_version": "AnaSilva"},              # a version starts with a digit
+        {**GOOD, "app_version": "1.9 (Jane's phone)"},
+        {**GOOD, "app_version": "JaneDoe"},              # a version starts with a digit
         {**GOOD, "message": "what the user said"},       # unknown field
         {k: v for k, v in GOOD.items() if k != "app_version"},
         ["not", "a", "dict"],
