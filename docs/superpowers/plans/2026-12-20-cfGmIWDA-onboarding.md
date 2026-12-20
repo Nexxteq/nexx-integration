@@ -1,0 +1,96 @@
+# Customer onboarding (card #55) — feature plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** an installer creates an invitation on the customer's box; the customer opens it in the Nexxteq app,
+registers (name, email, username, password), logs in with HA's normal login, manages the account and can
+recover a forgotten password by email.
+
+**Architecture:** everything that touches accounts runs inside HA Core, in `nexx_integration` (new
+`core/onboarding*.py`). Invitations are hashed in an HA `Store`. Unauthenticated `register`/`check`
+(later `recover`/`reset`) views use high-entropy codes + a global failure limit. Users are created with HA's
+own auth calls (the ones HA's Users screen uses). The app talks only to the customer's own HA URL. Recovery
+email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-12-20-cfGmIWDA-onboarding-design.md`.
+
+**Tech stack:** Python (HA custom integration), Flutter app (nexxteq-mobile), Node relay (nexx-push-relay).
+
+## Chunks
+
+| # | Repo | Scope | Status |
+|---|---|---|---|
+| 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | in progress |
+| 2 | nexxteq-mobile | Join flow: deep link `app.nexxteq.com/join?h=&c=`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | not started |
+| 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | not started |
+| 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
+| 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | not started |
+| 6 | all | Installer docs, rollback notes, CLAUDE.md updates | not started |
+
+## Chunk 1 — contract (pinned here, the app builds against it)
+
+Both views: `requires_auth = False`, JSON body, JSON answer `{"error": "<text>", "code": "<code>"}` on failure.
+
+`POST /api/nexx/onboarding/check` `{code}` → `200 {"valid": true, "expires_at": "<iso>"}`.
+
+`POST /api/nexx/onboarding/register` `{code, name, email, username, password}` → `201 {"username": "<normalized>"}`.
+
+| HTTP | code | when |
+|---|---|---|
+| 400 | `invalid_request` | body not JSON / field missing or not a string |
+| 400 | `invalid_name` / `invalid_email` / `invalid_username` / `weak_password` | field rules below |
+| 400 | `invalid_code` | unknown code (counts as a failure for the limiter) |
+| 410 | `code_expired` / `code_used` | known code, no longer usable |
+| 409 | `username_taken` / `email_taken` | |
+| 429 | `rate_limited` | ≥ 10 failed code checks in the last 10 min (all callers together) |
+| 503 | `not_ready` | integration not set up |
+
+Field rules: name 1–64 chars after trim; email trimmed, ≤ 254, `^[^@\s]+@[^@\s]+\.[^@\s]+$`, stored lowercase;
+username trimmed + lowercased, `^[a-z0-9._-]{3,32}$`; password 8–256 chars.
+Code: either the link token (`c=` in the link, 22-char urlsafe, 128 bit) or the typed code (10 chars,
+Crockford base32, shown `XXXXX-XXXXX`; input is uppercased, `-`/spaces removed, `O→0`, `I/L→1`).
+
+Admin actions (response data):
+- `nexx_integration.create_invitation` `{valid_days: 1–30 = 7, ha_url?: url, note?: text}` →
+  `{invitation_id, code, link, expires_at}`. `ha_url` defaults to HA's external URL; none → error.
+  Link: `https://app.nexxteq.com/join?h=<urlencoded ha_url>&c=<token>`.
+- `nexx_integration.revoke_invitation` `{invitation_id}`.
+- `nexx_integration.list_invitations` → `{invitations: [{invitation_id, note, created_at, expires_at}]}` (open ones only).
+
+What register does (one lock, in order): limiter → code valid → email not used by an existing user →
+`provider.async_add_auth(username, password)` (HA rejects a taken name: `username_taken`) →
+`hass.auth.async_create_user(name, group_ids=["system-users"])` → credentials → link → assert not admin →
+`person.async_create_person` (if person is loaded) → mark invitation used + store `{user_id: email}`.
+Any failure after `async_add_auth` removes the user and the auth again.
+
+## Chunk 1 tasks
+
+### Task 1: pure logic — `core/onboarding.py` (no HA imports)
+**Files:** create `custom_components/nexx_integration/core/onboarding.py`, `tests/test_onboarding.py`.
+- [ ] Tests first: code generation/normalisation (typed code round-trip, O/I/L mapping, dashes), field
+  validation (each rule, each error code), `InvitationBook` with a fake store and injected `now`:
+  create → find by token and by typed code, expired → `code_expired`, used → `code_used`, unknown →
+  `invalid_code`, revoke, list open only, secrets never stored in clear (only sha256), email lookup ignores
+  user ids that no longer exist, `FailureLimiter` (10 in 600 s, window slides).
+- [ ] Run, see them fail; implement; run green. Commit `feat(onboarding): invitation book, code + field rules (card #55)`.
+
+### Task 2: HA glue — `core/onboarding_ha.py` + views + actions
+**Files:** create `core/onboarding_ha.py` (`async_provision_user`, rollback), `core/onboarding_views.py`
+(`OnboardingCheckView`, `OnboardingRegisterView`), `onboarding_actions.py` (`setup_onboarding(hass, entry)`:
+store, book, views once, admin actions); modify `__init__.py` (call `setup_onboarding`), `services.yaml`,
+`translations/en.json` if needed; tests `tests/test_onboarding_views.py` (fake hass/auth: success path,
+each error code, rollback on failure, rate limit, non-admin group) and `tests/test_onboarding_real_ha.py`
+(real HA auth provider; skipped when HA is not installed, as in CI).
+- [ ] Tests first, fail, implement, green. Commit `feat(onboarding): register/check views + admin actions (card #55)`.
+
+### Task 3: full suite on CI's Python (3.13) + real HA, review, docs
+- [ ] `cd tests && python -m pytest -q -p no:cacheprovider` on 3.13 (CI deps) and in a venv with real HA.
+- [ ] superpowers:code-reviewer; fix findings.
+- [ ] CLAUDE.md: endpoints table + files. Commit.
+
+### Task 4: box
+- [ ] Dev tag `v1.7.0-dev.55.<n>` (manifest first), HACS install from the tag, HA restart.
+- [ ] Live: create invitation (action), `check`, `register` a throwaway user, log in through `/auth/login_flow`
+  as that user, confirm not admin (websocket `config/auth/list` refused for that user), revoke/list,
+  rate limit. Delete the throwaway user + person (journal). Reset the box.
+
+## Progress log
+- 2026-12-20: spec approved (D1 A, D2 A, D3 chunks). Chunk 1 started on branch `thomas/cfGmIWDA-onboarding`.
