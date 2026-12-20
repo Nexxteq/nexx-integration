@@ -239,6 +239,13 @@ def test_join_link_encodes_ha_url_and_token():
     assert link == "https://app.nexxteq.com/join#h=https%3A%2F%2Fhome.example.com%3A8123&c=tok-_en"
 
 
+def test_join_link_only_for_https_homes():
+    # The app refuses links to a plain-http home (the password goes there next),
+    # so no link is made: the typed code still works.
+    assert ob.build_join_link("http://192.168.1.5:8123", "tok") is None
+    assert ob.build_join_link("HTTPS://Home.example.com", "tok") is not None
+
+
 # ---- Onboarding service (auth ops faked) --------------------------------------
 
 class FakeAuth:

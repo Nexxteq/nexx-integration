@@ -50,7 +50,7 @@ Crockford base32, shown `XXXXX-XXXXX`; input is uppercased, `-`/spaces removed, 
 
 Admin actions (response data):
 - `nexx_integration.create_invitation` `{valid_days: 1–30 = 7, ha_url?: url, note?: text}` →
-  `{invitation_id, code, link, expires_at}`. `ha_url` defaults to HA's external URL; none → error.
+  `{invitation_id, code, link, expires_at}`. `ha_url` defaults to HA's external URL; none → error. `link` is null when `ha_url` is not https (the app refuses such links).
   Link: `https://app.nexxteq.com/join#h=<urlencoded ha_url>&c=<token>` (fragment: never sent to any server, so the token stays out of web/Cloudflare logs).
 - `nexx_integration.revoke_invitation` `{invitation_id}`.
 - `nexx_integration.list_invitations` → `{invitations: [{invitation_id, note, created_at, expires_at}]}` (open ones only).

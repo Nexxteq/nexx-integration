@@ -46,7 +46,7 @@ create_invitation:
   name: Create customer invitation
   description: >-
     Admin only. Creates a one-time invitation for a new customer account in the
-    Nexx app. Returns a code to type and a link (share it or turn it into a QR).
+    Nexx app. Returns a code to type and a link (share it or turn it into a QR; only for an https home address, otherwise the link is empty and the code is used).
     The secrets are shown only once.
   fields:
     valid_days:

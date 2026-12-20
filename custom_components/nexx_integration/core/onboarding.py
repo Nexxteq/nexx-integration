@@ -75,12 +75,16 @@ def iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
-def build_join_link(ha_url: str, token: str) -> str:
+def build_join_link(ha_url: str, token: str) -> str | None:
     """Link/QR the app opens: carries this home's HA URL + the link token (D1 = A).
 
     In the #fragment, not the ?query: browsers never send a fragment to the
     server, so the token stays out of the web server's and Cloudflare's logs.
+    None when the home is not https: the app refuses such links (the password
+    is sent there next); the typed code still works.
     """
+    if not ha_url.lower().startswith("https://"):
+        return None
     return f"{JOIN_URL}#{urlencode({'h': ha_url.rstrip('/'), 'c': token})}"
 
 
