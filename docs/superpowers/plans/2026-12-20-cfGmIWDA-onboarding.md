@@ -21,7 +21,7 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 | 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | done (box-tested v1.7.0-dev.55.1) |
 | 2 | nexxteq-mobile | Join flow: "I have an invitation" on login, or the invitation link (universal/app link `app.nexxteq.com/join#h=&c=`, Q2 = B) → home address + code → create account → normal HA login. Server files in `docs/onboarding/` | done (box-tested 2026-12-20, branch `thomas/cfGmIWDA-onboarding` in nexx-app). Links work once the owner serves the files (see `docs/onboarding/README.md`) |
 | 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | done (2026-12-20; "forgot password" entry comes with chunk 4) |
-| 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
+| 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | in progress (contract below) |
 | 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | not started |
 | 6 | all | Installer docs, rollback notes, CLAUDE.md updates | not started |
 
@@ -64,6 +64,40 @@ counts; any failure after `async_add_auth` removes the user and the auth again).
 `person.async_create_person`, best effort (a failure is logged, the answer is still 201).
 `500 internal_error` for anything unexpected (details only in the HA log). When the limiter trips, HA logs
 one warning "Customer onboarding paused …".
+
+## Chunk 4 — forgot password (contract)
+
+Path of the code: box (integration) → Nexx API `POST /api/email/recovery-code` (HA admin token of the hidden
+"Nexx Integration" system user, as `send_notification` does) → relay `POST /v1/email/recovery-code` (instance
+auth) → Resend → customer's inbox. The new password never leaves the app → box path. Nobody stores the code in clear
+(box keeps a sha256; relay and Nexx API keep nothing, log nothing).
+
+Integration (unauthenticated, JSON, errors `{error, code}`):
+- `POST /api/nexx/onboarding/recover` `{email, language?: en|pt}` → **always** `202 {"sent": true}` for a well-formed
+  email (no account probing), also when the email is unknown or sending fails (warning in the HA log). If the email
+  belongs to a customer account: new 6-digit code (replaces any open one), 15 min, 5 tries, single use; sent at most
+  3 times per email per hour (beyond that: still 202, nothing sent). `400 invalid_email`, `429 rate_limited`
+  (more than 20 recover calls in 10 min, all callers), `503 not_ready`.
+- `POST /api/nexx/onboarding/reset` `{email, code, password}` → `200 {"username"}`. `400 invalid_email` /
+  `weak_password` / `invalid_request`; `400 invalid_code` (wrong, none open, or used; a wrong try counts, 5 → the code is
+  void; also counts for the shared failure limiter); `410 code_expired`; `429 rate_limited`; `503 not_ready`.
+  On success: HA password set through the homeassistant auth provider, **every refresh token of that user removed**
+  (all devices signed out), the code voided.
+- Box with no Nexx API / relay configured: recover still answers 202, the warning says why.
+
+Nexx API: `POST /api/email/recovery-code` (HA admin only) `{email, code, language}` → relay; `202` / `503 relay_unavailable`
+/ `502 email_failed`. Bodies never logged.
+
+Relay: `POST /v1/email/recovery-code` (instance auth, per-IP limit) `{email ≤254, code ^\d{6}$, language en|pt}` →
+`202 {"sent": true}`. Off (`503 email_unavailable`) until `RESEND_API_KEY` and `EMAIL_FROM` are set. Caps: 30 per
+instance per day, 5 per email (hashed) per day, 500 overall per day → `429`. Resend failure → `502 email_failed`.
+Never logs the address or code.
+
+App: "Forgot password?" on the login screen (and on Profile, home prefilled) → home address + email → "Send code"
+→ code + new password ×2 → "Password changed" → normal HA login.
+
+Owner steps (live email only): Resend account, verify nexxteq.com (SPF + DKIM), sender e.g. `no-reply@nexxteq.com`,
+relay `.env`: `RESEND_API_KEY=…`, `EMAIL_FROM=Nexxteq <no-reply@nexxteq.com>`, restart the relay.
 
 ## Chunk 1 tasks
 
