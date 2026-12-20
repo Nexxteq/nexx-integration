@@ -18,8 +18,8 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 
 | # | Repo | Scope | Status |
 |---|---|---|---|
-| 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | in progress (code + tests done, box test next) |
-| 2 | nexxteq-mobile | Join flow: link `app.nexxteq.com/join#h=&c=` → static page → `nexxteq://join#…`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | not started |
+| 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | done (box-tested v1.7.0-dev.55.1) |
+| 2 | nexxteq-mobile | Join flow: link `app.nexxteq.com/join#h=&c=` → static page → `nexxteq://join#…`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | waiting for owner (design `docs/onboarding/join-flow-preview.png`, `/join` page `docs/onboarding/join.html` on app.nexxteq.com) |
 | 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | not started |
 | 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
 | 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | not started |
@@ -101,3 +101,8 @@ each error code, rollback on failure, rate limit, non-admin group) and `tests/te
 - 2026-12-20: chunk 1 code done: 326 pass / 4 skipped (Python 3.13, CI deps) + 6 real-HA tests (HA 2026.2.3).
   Found by the real-HA test: HA makes the first non-system user the owner → register refuses on a box with no owner.
   Code review: no critical/important; fixed save-before-mutate, username probing counted by the limiter, trip warning.
+- 2026-12-20: chunk 1 box test (HA 2026.12.2, v1.7.0-dev.55.1): invite → check → register → HA login as the new user; user is
+  not admin/owner, admin calls refused (401/403), person linked, code single-use, revoke, limiter 429 at 10 + one warning.
+  Box reset by restoring the config backup (the HA MCP cannot delete users).
+- 2026-12-20: link moved to the #fragment (token never reaches a web server log); unit-tested, goes on the box with the next dev tag.
+  Chunk 2 prepared: app preview + static `/join` page. Asked the owner: design OK? put `/join` on app.nexxteq.com?
