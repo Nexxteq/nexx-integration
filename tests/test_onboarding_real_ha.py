@@ -236,6 +236,7 @@ def test_actions_end_to_end_with_real_store_and_admin_check(tmp_path):
         actions.async_get_clientsession = lambda hass: None
         recovery = hass.data["nexx_integration"]["recovery"]
         assert await recovery.recover({"email": "A@b.cd", "language": "pt"}) == {"sent": True}
+        await hass.async_block_till_done(wait_background_tasks=True)  # the email goes in the background
         assert len(sent) == 1
         url, path, body = sent[0]
         assert path == "/api/email/recovery-code"

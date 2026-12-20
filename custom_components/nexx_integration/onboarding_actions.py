@@ -10,6 +10,7 @@ Logic: core/onboarding.py. HA auth calls: core/onboarding_ha.py.
 """
 from __future__ import annotations
 
+import logging
 from typing import Callable
 
 import voluptuous as vol
@@ -41,6 +42,8 @@ from .core.onboarding_views import (
     OnboardingResetView,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 SERVICE_CREATE = "create_invitation"
 SERVICE_LIST = "list_invitations"
 SERVICE_REVOKE = "revoke_invitation"
@@ -68,14 +71,23 @@ async def setup_onboarding(
     service = Onboarding(book, auth, limiter=limiter)
     domain_data["onboarding"] = service
 
-    async def _send_code(email: str, code: str, language: str) -> None:
+    async def _deliver(email: str, code: str, language: str) -> None:
         nexx_api_url = domain_data.get("nexx_api_url", DEFAULT_NEXX_API_URL)
-        await post_send(
-            async_get_clientsession(hass),
-            nexx_api_url,
-            await get_access_token(hass),
-            {"email": email, "code": code, "language": language},
-            path=RECOVERY_EMAIL_PATH,
+        try:
+            await post_send(
+                async_get_clientsession(hass),
+                nexx_api_url,
+                await get_access_token(hass),
+                {"email": email, "code": code, "language": language},
+                path=RECOVERY_EMAIL_PATH,
+            )
+        except Exception as err:  # never the address or the code in the log
+            _LOGGER.warning("Password recovery: could not send the code email: %s", type(err).__name__)
+
+    async def _send_code(email: str, code: str, language: str) -> None:
+        # In the background: the answer must not wait for (and so time) the email.
+        hass.async_create_background_task(
+            _deliver(email, code, language), "nexx_integration recovery email"
         )
 
     recovery = Recovery(book, auth, _send_code, limiter=limiter)

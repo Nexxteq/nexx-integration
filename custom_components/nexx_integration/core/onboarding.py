@@ -378,7 +378,9 @@ class Recovery:
 
     Only accounts made through onboarding have an email, so only they can
     recover. Codes live in memory (a restart voids them) as SHA-256 only.
-    ``recover`` answers the same whether or not the email is known.
+    ``recover`` answers the same whether or not the email is known; the HA
+    side sends the email in the background so timing does not tell either.
+    ``reset`` answers ``invalid_code`` for unknown, wrong and expired codes alike.
     """
 
     def __init__(
@@ -448,7 +450,7 @@ class Recovery:
             entry = self._codes.get(user_id) if user_id else None
             if entry is not None and now >= entry["expires"]:
                 del self._codes[user_id]
-                raise OnboardingError("code_expired", "This code has expired. Ask for a new one.", 410)
+                entry = None  # same answer as an unknown email: no account hint
             if (
                 entry is None
                 or not _RECOVERY_CODE_RE.match(code)
@@ -462,5 +464,8 @@ class Recovery:
                 raise OnboardingError("invalid_code", "This code is not valid.")
             del self._codes[user_id]  # single use, also if what follows fails
             username = await self._auth.set_password(user_id, password)
-            await self._auth.revoke_sessions(user_id)
+            try:
+                await self._auth.revoke_sessions(user_id)
+            except Exception:  # the password did change: say so, and log loudly
+                _LOGGER.exception("Password recovery: new password set, but old sessions were not signed out")
         return {"username": username}

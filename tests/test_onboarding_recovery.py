@@ -175,7 +175,8 @@ def test_reset_expired(env):
     code = _code(rec, sent)
     clock.t += 15 * 60
     e = err(rec.reset({"email": "ana@example.com", "code": code, "password": "new pass 12"}))
-    assert (e.code, e.status) == ("code_expired", 410)
+    # same as an unknown email: an expiry must not reveal that the account exists
+    assert (e.code, e.status) == ("invalid_code", 400)
     assert auth.passwords == {}
 
 
@@ -221,3 +222,17 @@ def test_user_for_email(env):
     assert book.user_for_email("ana@example.com", existing_user_ids={"u1"}) == "u1"
     assert book.user_for_email("old@example.com", existing_user_ids={"u1"}) is None
     assert book.user_for_email("x@example.com", existing_user_ids={"u1"}) is None
+
+
+def test_revoke_failure_still_reports_the_new_password(env):
+    rec, sent, auth, *_ = env
+
+    async def boom(user_id):
+        raise RuntimeError("token store")
+
+    auth.revoke_sessions = boom
+    code = _code(rec, sent)
+    assert run(rec.reset({"email": "ana@example.com", "code": code, "password": "new pass 12"})) == {
+        "username": "ana"
+    }
+    assert auth.passwords == {"u1": "new pass 12"}
