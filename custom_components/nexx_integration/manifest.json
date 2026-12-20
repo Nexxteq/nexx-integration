@@ -20,5 +20,5 @@
     "voluptuous-openapi>=0.0.5",
     "livekit-api>=0.7.0"
   ],
-  "version": "1.7.0-dev.55.1"
+  "version": "1.7.0-dev.55.2"
 }
