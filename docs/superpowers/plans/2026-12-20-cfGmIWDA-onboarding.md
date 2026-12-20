@@ -156,3 +156,10 @@ each error code, rollback on failure, rate limit, non-admin group) and `tests/te
   required). Live as the non-admin test user: wrong current → `invalid_current_password`; right → old password no longer
   logs in, new one does. Note: HA keeps other sessions signed in after a password change (refresh tokens stay); the
   recovery reset (chunk 4) signs out every device as the spec says. 1890 app tests pass; review fixes applied.
+- 2026-12-20 (run 4): owner set up Resend (nexxteq.com verified) + relay `.env`. Live on the box (integration
+  v1.7.0-dev.55.4, Nexx API v2.7.0-dev.55.2 = dev.55.1 code + docs): invite → register a test account with a disposable
+  inbox → `recover` 202 → email from `Nexxteq <no-reply@nexxteq.com>` arrived in ~11 s (EN; PT also checked) → wrong
+  code 400 → emailed code 200 → reused code 400 → old password refused, new password logs in. No address or code in the
+  HA or Nexx API logs. Invitation-link files are live on app.nexxteq.com (AASA also on Apple's CDN; assetlinks has the
+  Play app-signing SHA-256, now copied into `docs/onboarding/well-known/assetlinks.json`). Not checkable here: a link
+  opening a signed app on a real device (needs Associated Domains on the App ID + a signed build).
