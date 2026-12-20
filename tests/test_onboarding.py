@@ -236,7 +236,7 @@ def test_iso_is_utc():
 
 def test_join_link_encodes_ha_url_and_token():
     link = ob.build_join_link("https://home.example.com:8123/", "tok-_en")
-    assert link == "https://app.nexxteq.com/join?h=https%3A%2F%2Fhome.example.com%3A8123&c=tok-_en"
+    assert link == "https://app.nexxteq.com/join#h=https%3A%2F%2Fhome.example.com%3A8123&c=tok-_en"
 
 
 # ---- Onboarding service (auth ops faked) --------------------------------------
@@ -413,7 +413,7 @@ async def test_create_invitation_returns_code_link_and_expiry():
     assert set(out) == {"invitation_id", "code", "link", "expires_at"}
     assert out["expires_at"] == ob.iso(T0 + 3 * DAY)
     assert len(out["code"]) == 11 and out["code"][5] == "-"
-    assert out["link"].startswith("https://app.nexxteq.com/join?h=https%3A%2F%2Fhome.example.com&c=")
+    assert out["link"].startswith("https://app.nexxteq.com/join#h=https%3A%2F%2Fhome.example.com&c=")
     token = out["link"].rsplit("c=", 1)[1]
     assert (await svc.check({"code": token}))["valid"]
     assert (await svc.check({"code": out["code"]}))["valid"]

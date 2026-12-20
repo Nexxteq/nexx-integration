@@ -19,7 +19,7 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 | # | Repo | Scope | Status |
 |---|---|---|---|
 | 1 | nexx-integration | Provisioning module, invitations (admin actions create/revoke/list), `POST /api/nexx/onboarding/check` + `/register` | in progress (code + tests done, box test next) |
-| 2 | nexxteq-mobile | Join flow: deep link `app.nexxteq.com/join?h=&c=`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | not started |
+| 2 | nexxteq-mobile | Join flow: link `app.nexxteq.com/join#h=&c=` → static page → `nexxteq://join#…`, typed URL + code, registration form, then normal HA login. Design screenshot → owner approval first | not started |
 | 3 | nexxteq-mobile | Account screen: details, installation, sign out, change password (HA's `config/auth_provider/homeassistant/change_password`) | not started |
 | 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | not started |
 | 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | not started |
@@ -51,7 +51,7 @@ Crockford base32, shown `XXXXX-XXXXX`; input is uppercased, `-`/spaces removed, 
 Admin actions (response data):
 - `nexx_integration.create_invitation` `{valid_days: 1–30 = 7, ha_url?: url, note?: text}` →
   `{invitation_id, code, link, expires_at}`. `ha_url` defaults to HA's external URL; none → error.
-  Link: `https://app.nexxteq.com/join?h=<urlencoded ha_url>&c=<token>`.
+  Link: `https://app.nexxteq.com/join#h=<urlencoded ha_url>&c=<token>` (fragment: never sent to any server, so the token stays out of web/Cloudflare logs).
 - `nexx_integration.revoke_invitation` `{invitation_id}`.
 - `nexx_integration.list_invitations` → `{invitations: [{invitation_id, note, created_at, expires_at}]}` (open ones only).
 

@@ -76,8 +76,12 @@ def iso(ts: float) -> str:
 
 
 def build_join_link(ha_url: str, token: str) -> str:
-    """Link/QR the app opens: carries this home's HA URL + the link token (D1 = A)."""
-    return f"{JOIN_URL}?{urlencode({'h': ha_url.rstrip('/'), 'c': token})}"
+    """Link/QR the app opens: carries this home's HA URL + the link token (D1 = A).
+
+    In the #fragment, not the ?query: browsers never send a fragment to the
+    server, so the token stays out of the web server's and Cloudflare's logs.
+    """
+    return f"{JOIN_URL}#{urlencode({'h': ha_url.rstrip('/'), 'c': token})}"
 
 
 # ---- field rules -----------------------------------------------------------
