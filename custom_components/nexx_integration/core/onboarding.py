@@ -12,17 +12,25 @@ unknown codes are counted by ``FailureLimiter`` to stop guessing.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 import re
 import secrets
+import time
 from collections import deque
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Callable, Protocol
+from urllib.parse import urlencode
+
+_LOGGER = logging.getLogger(__name__)
 
 CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32 (no I L O U)
 CODE_LENGTH = 10
 STORE_VERSION = 1
 STORE_KEY = "nexx_integration.onboarding"
 PRUNE_AFTER = 30 * 86400  # finished invitations are dropped 30 days after expiry
+JOIN_URL = "https://app.nexxteq.com/join"
 
 _LOOKALIKES = str.maketrans({"O": "0", "I": "1", "L": "1"})
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -60,6 +68,15 @@ def normalize_code(typed: str) -> str:
 
 def hash_secret(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def build_join_link(ha_url: str, token: str) -> str:
+    """Link/QR the app opens: carries this home's HA URL + the link token (D1 = A)."""
+    return f"{JOIN_URL}?{urlencode({'h': ha_url.rstrip('/'), 'c': token})}"
 
 
 # ---- field rules -----------------------------------------------------------
@@ -205,3 +222,97 @@ class InvitationBook:
         invitations = self._data["invitations"]
         for inv_id in [i for i, r in invitations.items() if now >= r["expires_at"] + PRUNE_AFTER]:
             del invitations[inv_id]
+
+
+# ---- onboarding service ----------------------------------------------------
+
+class AuthOps(Protocol):
+    """What onboarding needs from HA auth (real one: onboarding_ha.HaAuthOps)."""
+
+    async def existing_user_ids(self) -> set[str]: ...
+    async def create_user(self, *, name: str, username: str, password: str) -> str: ...
+    async def remove_user(self, user_id: str, username: str) -> None: ...
+    async def add_person(self, name: str, user_id: str) -> None: ...
+
+
+class Onboarding:
+    """check / register, as the unauthenticated views call them."""
+
+    def __init__(
+        self,
+        book: InvitationBook,
+        auth: AuthOps,
+        limiter: FailureLimiter | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.book = book
+        self._auth = auth
+        self._limiter = limiter or FailureLimiter()
+        self._clock = clock
+        self._lock = asyncio.Lock()
+
+    def _find(self, code: str) -> dict[str, Any]:
+        now = self._clock()
+        if self._limiter.blocked(now):
+            raise OnboardingError("rate_limited", "Too many attempts. Try again in a few minutes.", 429)
+        try:
+            return self.book.find(code, now=now)
+        except OnboardingError as err:
+            if err.code == "invalid_code":
+                self._limiter.record(now)
+            raise
+
+    # -- admin actions (HA admin only; see onboarding_actions.py) --
+
+    async def create_invitation(
+        self, *, valid_days: int, note: str, created_by: str | None, ha_url: str
+    ) -> dict[str, Any]:
+        record, token, code = await self.book.async_create(
+            now=self._clock(), valid_days=valid_days, created_by=created_by, note=note
+        )
+        return {
+            "invitation_id": record["id"],
+            "code": format_code(code),
+            "link": build_join_link(ha_url, token),
+            "expires_at": iso(record["expires_at"]),
+        }
+
+    def list_invitations(self) -> dict[str, Any]:
+        return {"invitations": [
+            {**inv, "created_at": iso(inv["created_at"]), "expires_at": iso(inv["expires_at"])}
+            for inv in self.book.list_open(now=self._clock())
+        ]}
+
+    async def revoke_invitation(self, invitation_id: str) -> bool:
+        return await self.book.async_revoke(invitation_id)
+
+    # -- app endpoints (unauthenticated) --
+
+    async def check(self, body: Any) -> dict[str, Any]:
+        if not isinstance(body, dict) or not isinstance(body.get("code"), str):
+            raise OnboardingError("invalid_request", "Expected a code.")
+        record = self._find(body["code"])
+        return {"valid": True, "expires_at": iso(record["expires_at"])}
+
+    async def register(self, body: Any) -> dict[str, Any]:
+        fields = validate_registration(body)
+        async with self._lock:  # one registration at a time: a code is used once
+            record = self._find(fields["code"])
+            existing = await self._auth.existing_user_ids()
+            if self.book.email_in_use(fields["email"], existing_user_ids=existing):
+                raise OnboardingError("email_taken", "This email is already registered.", 409)
+            user_id = await self._auth.create_user(
+                name=fields["name"], username=fields["username"], password=fields["password"]
+            )
+            try:
+                await self.book.async_mark_used(
+                    record["id"], user_id=user_id, email=fields["email"], now=self._clock()
+                )
+            except BaseException:
+                await self._auth.remove_user(user_id, fields["username"])
+                raise
+        try:
+            await self._auth.add_person(fields["name"], user_id)
+        except Exception:  # the account works without a person; HA shows it in Settings
+            _LOGGER.warning("Onboarding: could not create the person for a new user", exc_info=True)
+        return {"username": fields["username"]}

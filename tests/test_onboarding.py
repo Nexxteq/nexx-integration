@@ -226,3 +226,203 @@ def test_limiter_blocks_after_max_failures_in_window():
 def test_limiter_defaults_are_10_per_10_minutes():
     lim = ob.FailureLimiter()
     assert (lim.max_failures, lim.window) == (10, 600)
+
+
+# ---- helpers for the actions ---------------------------------------------------
+
+def test_iso_is_utc():
+    assert ob.iso(0) == "1970-01-01T00:00:00+00:00"
+
+
+def test_join_link_encodes_ha_url_and_token():
+    link = ob.build_join_link("https://home.example.com:8123/", "tok-_en")
+    assert link == "https://app.nexxteq.com/join?h=https%3A%2F%2Fhome.example.com%3A8123&c=tok-_en"
+
+
+# ---- Onboarding service (auth ops faked) --------------------------------------
+
+class FakeAuth:
+    """Stands in for HaAuthOps (real HA version is tested in test_onboarding_real_ha.py)."""
+
+    def __init__(self, fail_on=None):
+        self.users = {}  # user_id -> (name, username, password)
+        self.persons = []
+        self.removed = []
+        self.fail_on = fail_on
+
+    async def existing_user_ids(self):
+        return set(self.users)
+
+    async def create_user(self, *, name, username, password):
+        if any(u[1] == username for u in self.users.values()):
+            raise ob.OnboardingError("username_taken", "taken", 409)
+        if self.fail_on == "create":
+            raise RuntimeError("boom")
+        user_id = f"u{len(self.users) + 1}"
+        self.users[user_id] = (name, username, password)
+        return user_id
+
+    async def remove_user(self, user_id, username):
+        self.removed.append((user_id, username))
+        self.users.pop(user_id, None)
+
+    async def add_person(self, name, user_id):
+        if self.fail_on == "person":
+            raise RuntimeError("no person")
+        self.persons.append((name, user_id))
+
+
+class Clock:
+    def __init__(self, t=T0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+async def _service(auth=None, limiter=None, store=None):
+    book, store = await _book(store)
+    clock = Clock()
+    svc = ob.Onboarding(book, auth or FakeAuth(), limiter or ob.FailureLimiter(), clock=clock)
+    return svc, book, store, clock
+
+
+async def _invite(svc, book, **kw):
+    _, token, code = await book.async_create(now=T0, valid_days=kw.get("days", 7), created_by="a", note="")
+    return token, code
+
+
+async def _raises(coro):
+    with pytest.raises(ob.OnboardingError) as err:
+        await coro
+    return err.value
+
+
+async def test_check_valid_code():
+    svc, book, _, _ = await _service()
+    _, code = await _invite(svc, book)
+    assert await svc.check({"code": ob.format_code(code)}) == {
+        "valid": True, "expires_at": ob.iso(T0 + 7 * DAY)}
+
+
+async def test_check_bad_body():
+    svc, _, _, _ = await _service()
+    assert (await _raises(svc.check({"code": 3}))).code == "invalid_request"
+    assert (await _raises(svc.check("x"))).code == "invalid_request"
+
+
+async def test_register_creates_user_person_and_uses_invite():
+    auth = FakeAuth()
+    svc, book, store, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+    result = await svc.register({**GOOD, "code": token})
+    assert result == {"username": "ana.silva"}
+    assert auth.users == {"u1": ("Ana", "ana.silva", "correct horse")}
+    assert auth.persons == [("Ana", "u1")]
+    assert (await _raises(svc.check({"code": token}))).code == "code_used"
+    assert store.data["accounts"] == {"u1": {"email": "ana@example.com"}}
+
+
+async def test_register_rejects_bad_field_before_touching_the_code():
+    auth = FakeAuth()
+    svc, book, _, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+    assert (await _raises(svc.register({**GOOD, "code": token, "password": "x"}))).code == "weak_password"
+    assert auth.users == {}
+    await svc.check({"code": token})  # still usable
+
+
+async def test_register_username_taken_keeps_invite():
+    auth = FakeAuth()
+    auth.users["u9"] = ("Old", "ana.silva", "pw")
+    svc, book, _, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+    err = await _raises(svc.register({**GOOD, "code": token}))
+    assert (err.code, err.status) == ("username_taken", 409)
+    await svc.check({"code": token})
+
+
+async def test_register_email_taken():
+    auth = FakeAuth()
+    svc, book, _, _ = await _service(auth)
+    t1, _ = await _invite(svc, book)
+    t2, _ = await _invite(svc, book)
+    await svc.register({**GOOD, "code": t1})
+    err = await _raises(svc.register({**GOOD, "code": t2, "username": "other", "email": "ANA@example.com"}))
+    assert (err.code, err.status) == ("email_taken", 409)
+
+
+async def test_register_rolls_back_when_saving_the_invite_fails():
+    auth = FakeAuth()
+    svc, book, store, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+
+    async def broken_save(data):
+        raise OSError("disk full")
+
+    store.async_save = broken_save
+    with pytest.raises(OSError):
+        await svc.register({**GOOD, "code": token})
+    assert auth.removed == [("u1", "ana.silva")] and auth.users == {}
+
+
+async def test_register_create_failure_propagates_without_using_invite():
+    auth = FakeAuth(fail_on="create")
+    svc, book, _, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+    with pytest.raises(RuntimeError):
+        await svc.register({**GOOD, "code": token})
+    await svc.check({"code": token})
+
+
+async def test_register_succeeds_even_if_person_fails():
+    auth = FakeAuth(fail_on="person")
+    svc, book, _, _ = await _service(auth)
+    token, _ = await _invite(svc, book)
+    assert await svc.register({**GOOD, "code": token}) == {"username": "ana.silva"}
+
+
+async def test_unknown_codes_trip_the_limiter_for_everyone():
+    svc, book, _, clock = await _service(limiter=ob.FailureLimiter(max_failures=2, window=600))
+    token, _ = await _invite(svc, book)
+    for _ in range(2):
+        assert (await _raises(svc.check({"code": "WRONG-WRONG"}))).code == "invalid_code"
+    err = await _raises(svc.check({"code": token}))
+    assert (err.code, err.status) == ("rate_limited", 429)
+    assert (await _raises(svc.register({**GOOD, "code": token}))).code == "rate_limited"
+    clock.t += 601
+    await svc.check({"code": token})
+
+
+async def test_expired_and_used_codes_do_not_count_as_failures():
+    svc, book, _, clock = await _service(limiter=ob.FailureLimiter(max_failures=1, window=600))
+    token, _ = await _invite(svc, book, days=1)
+    clock.t += 2 * DAY
+    for _ in range(3):
+        assert (await _raises(svc.check({"code": token}))).code == "code_expired"
+
+
+# ---- admin actions -----------------------------------------------------------------
+
+async def test_create_invitation_returns_code_link_and_expiry():
+    svc, book, _, _ = await _service()
+    out = await svc.create_invitation(valid_days=3, note="flat 2", created_by="admin1",
+                                      ha_url="https://home.example.com")
+    assert set(out) == {"invitation_id", "code", "link", "expires_at"}
+    assert out["expires_at"] == ob.iso(T0 + 3 * DAY)
+    assert len(out["code"]) == 11 and out["code"][5] == "-"
+    assert out["link"].startswith("https://app.nexxteq.com/join?h=https%3A%2F%2Fhome.example.com&c=")
+    token = out["link"].rsplit("c=", 1)[1]
+    assert (await svc.check({"code": token}))["valid"]
+    assert (await svc.check({"code": out["code"]}))["valid"]
+
+
+async def test_list_and_revoke_invitation():
+    svc, _, _, _ = await _service()
+    out = await svc.create_invitation(valid_days=7, note="n", created_by=None, ha_url="https://h.example")
+    listed = svc.list_invitations()
+    assert listed == {"invitations": [{"invitation_id": out["invitation_id"], "note": "n",
+                                       "created_at": ob.iso(T0), "expires_at": ob.iso(T0 + 7 * DAY)}]}
+    assert await svc.revoke_invitation(out["invitation_id"]) is True
+    assert svc.list_invitations() == {"invitations": []}
+    assert (await _raises(svc.check({"code": out["code"]}))).code == "invalid_code"
