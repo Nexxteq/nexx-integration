@@ -26,8 +26,9 @@ WINDOW_S = 600
 
 _FIELDS = {"error_type", "method", "route", "status", "app_version"}
 _ERROR_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,79}")
+# The app sends route templates (`/api/nexx_api/rooms/{id}`), not concrete ids.
 _ROUTE = re.compile(r"/[A-Za-z0-9_./{}-]{0,119}")
-_VERSION = re.compile(r"[0-9A-Za-z.+_-]{1,40}")
+_VERSION = re.compile(r"\d[0-9A-Za-z.+_-]{0,39}")
 _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS"}
 
 

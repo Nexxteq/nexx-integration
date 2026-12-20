@@ -1032,8 +1032,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # gets a 404 and takes this house for one with an old integration. Until
     # runtime_data is stored below, the view answers null.
     _register_once(HGACapabilitiesView(hass, DOMAIN))
-    _register_once(HGAAppReportView())
     _LOGGER.info("Registered capabilities endpoint at /api/hga/capabilities")
+    _register_once(HGAAppReportView())
 
     # Verify add-on is reachable (for HTTP conversation mode)
     addon_reachable = await addon_client.health_check()
