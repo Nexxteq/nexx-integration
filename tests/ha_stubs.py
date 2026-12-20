@@ -28,7 +28,11 @@ _STUBS: dict[str, dict] = {
     },
     "homeassistant.components.automation.const": {"DOMAIN": "automation"},
     "homeassistant.components.recorder": {},
-    "homeassistant.components.recorder.history": {},
+    "homeassistant.components.recorder.history": {"get_significant_states": None},
+    "homeassistant.components.recorder.statistics": {
+        "async_list_statistic_ids": None, "statistics_during_period": None},
+    "homeassistant.components.homeassistant": {},
+    "homeassistant.components.homeassistant.exposed_entities": {"async_should_expose": None},
     "homeassistant.config": {"AUTOMATION_CONFIG_PATH": "automations.yaml"},
     "homeassistant.const": {
         "ATTR_FRIENDLY_NAME": "friendly_name",
@@ -43,6 +47,8 @@ _STUBS: dict[str, dict] = {
         "HomeAssistantError": type("HomeAssistantError", (Exception,), {})},
     "homeassistant.helpers": {},
     "homeassistant.helpers.aiohttp_client": {"async_get_clientsession": None},
+    "homeassistant.helpers.area_registry": {"async_get": None},
+    "homeassistant.helpers.device_registry": {"async_get": None},
     "homeassistant.helpers.entity_registry": {"async_get": None},
     "homeassistant.helpers.llm": {},
     "homeassistant.helpers.recorder": {"get_instance": None,

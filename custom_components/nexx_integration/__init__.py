@@ -51,6 +51,7 @@ from .core.ha_primitives import (
     query_history,
     get_camera_image,
 )
+from .core.ha_statistics import list_statistics, query_statistics
 from .core.automation_merge import config_hash
 from .core.capabilities_view import HGACapabilitiesView
 from .core.runtime import HGAData
@@ -451,6 +452,8 @@ class HGAToolCallbackView(HomeAssistantView):
                 "_upsert_automation": upsert_automation,
                 "_set_sensor_state": set_sensor_state,
                 "_query_history": query_history,
+                "_list_statistics": list_statistics,
+                "_query_statistics": query_statistics,
                 "_get_camera_image": get_camera_image,
             }
 
