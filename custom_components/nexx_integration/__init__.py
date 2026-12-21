@@ -56,6 +56,7 @@ from .core.automation_merge import config_hash
 from .core.app_report_view import HGAAppReportView
 from .core.capabilities_view import HGACapabilitiesView
 from .core.runtime import HGAData
+from .intents import async_register_intents
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
@@ -1020,6 +1021,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             return
         hass.http.register_view(view)
         registered_views.add(view.name)
+
+    # Intents the AI gets as tools via llm.py (e.g. set a climate mode).
+    async_register_intents(hass)
 
     # Register tools endpoint FIRST (for add-on to fetch HA tools on-demand)
     # This must happen before the health check so LiveKit voice mode works

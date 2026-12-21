@@ -42,6 +42,9 @@ nexxteq-integration/
 ├── notify_action.py         # registers nexx_integration.send_notification
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
 ├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
+├── intents.py               # NexxClimateSetHvacMode intent (set an AC's mode: heat/cool/dry/fan/auto/off), registered once per process
+├── llm.py                   # LLM tools platform (HA >= 2026.12): offers that intent to the AI when a climate entity is exposed
+├── climate_mode.py          # Pure mode matching for the intent (EN/PT words -> the entity's hvac_modes; no HA imports)
 ├── manifest.json            # Integration metadata. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled)
 ├── translations/
 │   └── en.json              # UI strings for config/options flow
