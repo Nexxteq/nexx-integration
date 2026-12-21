@@ -49,6 +49,7 @@ nexxteq-integration/
 └── core/
     ├── __init__.py           # Exports AddonClient, HGAData
     ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, chat_available)
+    ├── app_report_view.py    # HGAAppReportView — app error reports → one ERROR log record (Bug Reporter add-on reads it)
     ├── api_proxy.py          # NexxApiProxyView — authenticated streaming reverse-proxy to the Nexx API add-on
     ├── remote_access.py      # RemoteAccessView — /api/nexx_remote_access/* (admin only) → Nexx Remote Access add-on
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
@@ -224,6 +225,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `/api/hga/voice/session/{conversation_id}/credentials` | GET | Privileged | `HGAVoiceCredentialsView` | Returns the stored HA token for a voice conversation (add-on worker only). |
 | `/api/hga/chat` | POST | Yes | `HGAChatView` | Text chat endpoint for Flutter app. `user_id` = authenticated HA user. Registers LLM API, forwards to add-on, returns response. |
 | `/api/hga/capabilities` | GET | Yes (any user, not admin-only) | `HGACapabilitiesView` | `{chat_available: true\|false\|null}` from the add-on's `/api/health` (`AddonClient.chat_available`, 5 s timeout; `null` = no usable answer). Read on every request. App hides the chat when false. |
+| `/api/hga/bug_report` | POST | Yes (any user) | `HGAAppReportView` | The app reports a failed call: `{error_type, route, app_version, method?, status?}` (route = template like `/api/nexx_api/rooms/{id}`, version starts with a digit), fixed shapes only (no free text, no query string; else 400). Logged once as ERROR of `custom_components.nexx_integration.app_report` (204), which the Nexx Bug Reporter add-on files as `nexx_app`. Max 30 per 10 min per box (429). `core/app_report_view.py`, `tests/test_app_report.py`. |
 | `/api/hga/voice/session` | POST | Yes | `HGAVoiceSessionView` | Creates LiveKit voice session. Returns JWT, room name, LiveKit URL. |
 | `/api/hga/automation` | GET | Privileged | `HGAAutomationCollectionView` | All entries of automations.yaml with their hashes, for the Nexx API. |
 | `/api/hga/automation` | POST | Privileged | `HGAAutomationCollectionView` | Creates an automation. Generates the id (`uuid4().hex`). Returns `{id, entity_id, hash}`, or `{error, code}`. |

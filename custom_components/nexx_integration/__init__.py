@@ -21,6 +21,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import llm
+from homeassistant.loader import async_get_integration
 
 from .const import (
     CONF_ADDON_URL,
@@ -52,6 +53,7 @@ from .core.ha_primitives import (
     get_camera_image,
 )
 from .core.automation_merge import config_hash
+from .core.app_report_view import HGAAppReportView
 from .core.capabilities_view import HGACapabilitiesView
 from .core.runtime import HGAData
 from .core.voice_session import HGAVoiceSessionView
@@ -958,7 +960,9 @@ async def _llm_api_sweeper(runtime_data: HGAData, interval_seconds: float) -> No
 
 async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     """Set up Nexx Integration from a config entry."""
-    _LOGGER.info("Setting up Nexx Integration")
+    # The version ends this line: the Nexx Bug Reporter add-on reads it from the core log.
+    integration = await async_get_integration(hass, DOMAIN)
+    _LOGGER.info("Setting up Nexx Integration %s", integration.version)
 
     # Get configuration - check both options (from Configure UI) and data (from initial setup)
     addon_url = entry.options.get(CONF_ADDON_URL) or entry.data.get(CONF_ADDON_URL, DEFAULT_ADDON_URL)
@@ -1030,6 +1034,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # runtime_data is stored below, the view answers null.
     _register_once(HGACapabilitiesView(hass, DOMAIN))
     _LOGGER.info("Registered capabilities endpoint at /api/hga/capabilities")
+    _register_once(HGAAppReportView())
 
     # Verify add-on is reachable (for HTTP conversation mode)
     addon_reachable = await addon_client.health_check()

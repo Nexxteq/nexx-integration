@@ -46,6 +46,7 @@ _STUBS: dict[str, dict] = {
     "homeassistant.helpers.llm": {},
     "homeassistant.helpers.recorder": {"get_instance": None,
                                        "session_scope": None},
+    "homeassistant.loader": {"async_get_integration": None},
     "homeassistant.util": {},
     "homeassistant.util.dt": {},
 }
