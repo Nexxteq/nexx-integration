@@ -24,6 +24,7 @@ email goes through the push relay (D2 = A). Spec: `docs/superpowers/specs/2026-1
 | 4 | nexx-integration + nexx-push-relay + nexxteq-mobile | Forgot password: `recover` / `reset` views, relay route `POST /v1/email/recovery-code` (Resend, off until key set), app screens | done (2026-12-20): box-tested on integration v1.7.0-dev.55.4 + Nexx API v2.7.0-dev.55.1: HA → Nexx API → relay chain works, relay answers `email_unavailable` until the owner sets the Resend key; app screens live on the simulator. Waiting for owner: Resend |
 | 5 | beta box | Permission + isolation checks: non-admin user cannot manage users/integrations/add-ons; Nexx API per-user data works for a new user | done (2026-12-20): as the new non-admin user: own Nexx API data OK (me, favorites add/remove, rooms); notifications/send + email/recovery-code 403; create_invitation 401; users, add-ons, backups unauthorized. Entity/device registry readable (HA default for every user). Global limiter kept (trade-offs in chunk 4) |
 | 6 | all | Installer docs, rollback notes, CLAUDE.md updates | done (2026-12-20): `docs/onboarding/installer.md`, README, CLAUDE.md in integration, app, Nexx API; nexxteq-thomas `docs/ecosystem.md` |
+| 7 | nexxteq-mobile | Owner decision 2026-12-20: admin-only "Invite someone" in Profile: optional note + validity (default 7 days) → code + link + Share; open invitations with Cancel. Uses the existing admin actions over HA WS `call_service` (`return_response`), `ha_url` = the app's home address. Non-admins don't see it; integration without the actions → "update the integration" | in progress (2026-12-21) |
 
 ## Chunk 1 — contract (pinned here, the app builds against it)
 
@@ -163,3 +164,5 @@ each error code, rollback on failure, rate limit, non-admin group) and `tests/te
   HA or Nexx API logs. Invitation-link files are live on app.nexxteq.com (AASA also on Apple's CDN; assetlinks has the
   Play app-signing SHA-256, now copied into `docs/onboarding/well-known/assetlinks.json`). Not checkable here: a link
   opening a signed app on a real device (needs Associated Domains on the App ID + a signed build).
+- 2026-12-21: owner: the invite screen (decision of 2026-12-20 16:52) was missed before Staging. Chunk 7 added; both branches
+  rebased on `main` (integration: manifest conflicts only, kept `main`'s version).
