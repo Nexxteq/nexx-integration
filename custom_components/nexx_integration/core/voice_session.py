@@ -12,7 +12,7 @@ import hmac
 import json
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from aiohttp import web
@@ -57,6 +57,18 @@ def _compute_instance_signature(
     """
     message = f"{instance_id}:{conversation_id}:{room_name}:{exp}".encode()
     return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+def _shown_by_app(capabilities: Any) -> dict[str, list[str]] | None:
+    """The widgets the app declares, e.g. ``{"widgets": ["chart"]}``, or None.
+
+    Only a few short names are kept: the token travels in a URL.
+    """
+    widgets = capabilities.get("widgets") if isinstance(capabilities, dict) else None
+    if not isinstance(widgets, list):
+        return None
+    names = [w for w in widgets[:10] if isinstance(w, str) and len(w) <= 32]
+    return {"widgets": names} if names else None
 
 
 class HGAVoiceSessionView(HomeAssistantView):
@@ -117,7 +129,8 @@ class HGAVoiceSessionView(HomeAssistantView):
         {
             "conversation_id": "existing-thread-id",  // Optional, generated if not provided
             "device_id": "device-abc",                // Optional, for device context
-            "language": "en"                          // Optional, defaults to HA default
+            "language": "en",                         // Optional, defaults to HA default
+            "client_capabilities": {"widgets": ["chart"]}  // Optional, what the app can show
         }
 
         Response:
@@ -210,6 +223,10 @@ class HGAVoiceSessionView(HomeAssistantView):
             # Include context_metadata if provided (serialized as JSON string for LiveKit)
             if context_metadata:
                 token_metadata["context_metadata"] = json.dumps(context_metadata)
+
+            capabilities = _shown_by_app(data.get("client_capabilities"))
+            if capabilities:
+                token_metadata["client_capabilities"] = capabilities
 
             # Generate LiveKit token
             token = (
