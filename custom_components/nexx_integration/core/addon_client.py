@@ -87,7 +87,9 @@ class AddonClient:
         prior_native_exchanges: list[dict[str, str]] | None = None,
         messages: list[dict[str, str]] | None = None,
         language: str | None = None,
-    ) -> str:
+        client_capabilities: Any = None,
+        widget_reply: Any = None,
+    ) -> dict[str, Any]:
         """
         Send a conversation request to the add-on.
 
@@ -111,9 +113,15 @@ class AddonClient:
             language: User's language (e.g. "en", "pt"). The add-on asks HA's
                 intent engine in this language; without it, "en". Anything
                 that is not text is left out (the add-on would reject it).
+            client_capabilities: What the app can show besides text, e.g.
+                ``{"widgets": ["choice"]}``. Without it the add-on sends text only.
+            widget_reply: ``{"widget_id", "option_id"}`` when the user's message
+                is a tapped button. Like ``language``, both are left out when
+                they have the wrong type.
 
         Returns:
-            The AI response text.
+            The add-on's reply: ``response`` (the text, always a whole answer)
+            and, when there is something to show, ``widgets``.
         """
         session = await self._get_session()
         payload = {
@@ -133,6 +141,10 @@ class AddonClient:
             payload["prior_native_exchanges"] = prior_native_exchanges
         if language and isinstance(language, str):
             payload["language"] = language
+        if client_capabilities and isinstance(client_capabilities, dict):
+            payload["client_capabilities"] = client_capabilities
+        if widget_reply and isinstance(widget_reply, dict):
+            payload["widget_reply"] = widget_reply
 
         try:
             async with session.post(
@@ -140,8 +152,7 @@ class AddonClient:
                 json=payload,
             ) as resp:
                 resp.raise_for_status()
-                data = await resp.json()
-                return data.get("response", "")
+                return await resp.json()
         except aiohttp.ClientError as e:
             _LOGGER.exception("Conversation request failed")
             raise RuntimeError(f"Add-on request failed: {e}") from e

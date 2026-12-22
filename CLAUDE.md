@@ -76,7 +76,7 @@ Flutter app
         → Integration routes: HA primitive OR HA LLM API async_call_tool
       → Add-on returns AI response text
     → Integration unregisters LLM API
-  ← JSON { response, conversation_id }
+  ← JSON { response, conversation_id, widgets? }
 ```
 
 ### Remote access consent (card #37)
@@ -146,6 +146,7 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - Endpoints called: `/api/conversation`, `/api/health`. (The add-on's LLM memory lives in its own `remember`/`forget` tools, not an integration endpoint.)
 - The `user_id` sent to `/api/conversation` and put in voice JWT metadata **scopes per-user LLM memories in the add-on**, so it must always be the authenticated HA user (`core/identity.py`). Never take it from the request body.
 - `/api/conversation` also gets the user's `language`: `/api/hga/chat` sends only the app's (body `language`, text only, via `core/addon_client.body_language`; HA's configured language is just the LLM-context fallback); `conversation.py` sends `user_input.language`. The add-on's Jev router asks HA's intent engine in that language. Omitted when empty or not text (the add-on then uses `en`, like voice). Tested in `tests/test_addon_language.py`.
+- **Widgets** (buttons under a question): `HGAChatView` only carries them. `client_capabilities` (`{"widgets": ["choice"]}`) and `widget_reply` (`{widget_id, option_id}`, the last user message is a tapped button) go from the app's body to the add-on, left out unless they are non-empty objects; the add-on's `widgets` list comes back next to `response`, only when not empty. The text is always a whole answer, so an old app or an old integration just shows the text. `conversation.py` (HA Assist) declares nothing and speaks only `response`. `AddonClient.conversation` returns the add-on's body (a dict). Tested in `tests/test_views_chat_widgets.py`.
 - Integration pushes tools with text conversation requests; add-on also pulls from `GET /api/hga/tools` (voice sessions, cache refresh)
 - Add-on calls HA primitives via `POST /api/hga/tool_callback/{conversation_id}`
 
