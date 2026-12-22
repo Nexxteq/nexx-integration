@@ -54,6 +54,8 @@ nexxteq-integration/
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
     ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
     ├── notify.py             # send_notification logic: body, POST /api/notifications/send, system-user token
+    ├── ha_statistics.py      # _list_statistics / _query_statistics: recorder values for the charts in the chat
+    ├── statistics_buckets.py # Pure helpers: hour/day/week/month starts in the home's time zone (DST), alignment, time-weighted means
     ├── ha_primitives.py      # 9 HA primitive operations (call_service, get_states, read/write/upsert automations, etc.)
     ├── runtime.py            # HGAData dataclass. Per-conversation LLM API registry
     └── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
@@ -123,6 +125,8 @@ HA Primitives (thin operations, no business logic):
   - _upsert_automation       → creates or replaces one entry under the shared write lock, with optional if_match
   - _set_sensor_state        → hass.states.async_set (notification sensors)
   - _query_history           → recorder significant states query (raw data)
+  - _list_statistics         → sensors with numbers over time, exposed to Assist only, + the Energy dashboard's meters
+  - _query_statistics        → values per hour/day/week/month on the home's clock, null where there is no data
   - _get_camera_image        → camera.async_get_image → base64
   - _notify_scene_change     → updates sensor.nexx_scenes_updated (legacy)
 
@@ -145,7 +149,7 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - Endpoints called: `/api/conversation`, `/api/health`. (The add-on's LLM memory lives in its own `remember`/`forget` tools, not an integration endpoint.)
 - The `user_id` sent to `/api/conversation` and put in voice JWT metadata **scopes per-user LLM memories in the add-on**, so it must always be the authenticated HA user (`core/identity.py`). Never take it from the request body.
 - `/api/conversation` also gets the user's `language`: `/api/hga/chat` sends only the app's (body `language`, text only, via `core/addon_client.body_language`; HA's configured language is just the LLM-context fallback); `conversation.py` sends `user_input.language`. The add-on's Jev router asks HA's intent engine in that language. Omitted when empty or not text (the add-on then uses `en`, like voice). Tested in `tests/test_addon_language.py`.
-- **Widgets** (buttons under a question): `HGAChatView` only carries them. `client_capabilities` (`{"widgets": ["choice"]}`) and `widget_reply` (`{widget_id, option_id}`, the last user message is a tapped button) go from the app's body to the add-on, left out unless they are non-empty objects; the add-on's `widgets` list comes back next to `response`, only when not empty. The text is always a whole answer, so an old app or an old integration just shows the text. `conversation.py` (HA Assist) declares nothing and speaks only `response`. `AddonClient.conversation` returns the add-on's body (a dict). Tested in `tests/test_views_chat_widgets.py`.
+- **Widgets** (buttons under a question): `HGAChatView` only carries them. `client_capabilities` (`{"widgets": ["choice"]}`) and `widget_reply` (`{widget_id, option_id}`, the last user message is a tapped button) go from the app's body to the add-on, left out unless they are non-empty objects; the add-on's `widgets` list comes back next to `response`, only when not empty. The text is always a whole answer, so an old app or an old integration just shows the text. Charts (`"chart"`) go the same way; their numbers come from `_query_statistics`. `conversation.py` (HA Assist) declares nothing and speaks only `response`. `AddonClient.conversation` returns the add-on's body (a dict). Tested in `tests/test_views_chat_widgets.py`.
 - Integration pushes tools with text conversation requests; add-on also pulls from `GET /api/hga/tools` (voice sessions, cache refresh)
 - Add-on calls HA primitives via `POST /api/hga/tool_callback/{conversation_id}`
 
@@ -249,6 +253,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `core/identity.py` | `resolve_request_user_id(hass_user)` — the only place chat derives `user_id`. Tested in `tests/test_identity.py`. |
 | `core/automation_merge.py` | Pure helpers, no HA imports: replace or append an entry (`upsert_entry`), hash of its canonical JSON (`config_hash`), structural check before a write (`check_merge_integrity`), atomic write. |
 | `core/ha_primitives.py` | 9 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. |
+| `core/ha_statistics.py` | `list_statistics`, `query_statistics`. Long-term statistics for sensors; `climate` entities have none, so their temperature is the time-weighted hourly mean of the state history, only as far back as the recorder keeps it (10 days by default). `query_statistics` answers only for exposed entities, the Energy dashboard's meters and, with `home_power`, power sensors (the home's, from the Nexx API's configuration); the last two need not be exposed, and any other id is left out of the reply. Tested in `tests/test_ha_statistics.py`, `tests/test_statistics_buckets.py`. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
 | `manifest.json` | Integration metadata. Version 1.6.1. Dependencies: `conversation`, `http`. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled). |
