@@ -19,8 +19,8 @@
 |---|---|---|---|
 | 1 | nexx-integration | `core/chat_history.py` (pure helpers) + tests | done |
 | 2 | nexx-integration | `conversation.py` → `_async_handle_message` + chat log + `continue_conversation` | done |
-| 3 | nexx-conversation | prompt: a question to the user is the last sentence, ending in '?' (branch thomas/B0bARFfg-multi-turn, 97c05ec) | done |
-| 4 | box | dev tags, install, spoken test on the Voice PE (Local fallback pipeline) | in progress |
+| 3 | nexx-conversation | prompt: a question to the user is the last sentence, ending in '?'; no offers of more actions (branch thomas/B0bARFfg-multi-turn, 97c05ec + 8d772fb) | done |
+| 4 | box | dev tags, install, spoken test on the Voice PE (Local fallback pipeline) | done |
 
 ## Task 1: pure helpers
 
@@ -51,3 +51,11 @@ Text check on the box (dev.54.1): history works ("The office" was answered in th
 ## Progress log
 - 2026-12-23: phase 2 done, plan written; chunks 1–2 built (TDD).
 - 2026-12-23: integration v1.7.0-dev.54.1 on the box; text check found the question-shape gap; chunk 3 built, add-on v2.9.0-dev.54.1 building.
+- 2026-12-23: spoken round A (old prompt): follow-up works (no wake word, same conversation_id, context used), but unrequested offers ("Would you like me to turn them all on?") reopened the mic for nothing → 8d772fb, add-on v2.9.0-dev.54.2.
+- 2026-12-23: spoken round B (dev.54.2), "Local fallback" pipeline: "Hey Jarvis, are the yard lights on?" → "There are two yard areas: Backyard and Front Yard. Which one do you want to know about?" → (no wake word) "The front yard." → "The Frontyard Lights are off." → idle. Plain answers ("The temperature in the Batcave is 20°C.") keep the mic closed; silence after a reopen ends with "No text recognized" (no AI call).
+
+## Results
+- Works on HA 2026.12.2 + Voice PE fw 26.11.0 with the Nexx agent. The follow-up skips the wake word step (the satellite goes straight to listening, ~1.4 s of wake audio saved, and the user doesn't repeat themselves).
+- Cost: the follow-up sends earlier turns (max 20 messages, 5-min window) as history: a few hundred extra input tokens on follow-ups only.
+- Known limits: within HA's 5-min chat session, a new wake-word question on the same satellite also carries the earlier turns (HA's standard behaviour for LLM agents). STT misses seen are the local faster-whisper pipeline (Groq out of credits).
+
