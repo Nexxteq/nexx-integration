@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from homeassistant.components import conversation
 from homeassistant.components.conversation import trace
@@ -24,6 +23,7 @@ from .const import DOMAIN
 from .floor_context import enrich_api_prompt
 from .prompt_compact import is_excluded_tool
 from .native_intent import try_native_intent
+from .core.chat_history import asks_follow_up, history_messages
 from .core.identity import identity_for_conversation
 from .core.speaker import extra_prompt
 
@@ -84,19 +84,23 @@ class HGAConversationEntity(
         conversation.async_unset_agent(self.hass, self.entry)
         await super().async_will_remove_from_hass()
 
-    async def async_process(
-        self, user_input: conversation.ConversationInput
+    async def _async_handle_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         """Process a conversation turn via the add-on.
 
-        The add-on uses a pull model: it fetches tools from /api/hga/tools
-        and derives the callback URL from its HA_URL config.
+        HA's ConversationEntity.async_process opens the chat session and its
+        chat log (kept 5 minutes per conversation_id; a voice satellite reuses
+        the id for its follow-up) and has already added this user turn. The
+        log's earlier turns go to the add-on as history, and a reply that ends
+        with a question asks the satellite to listen again (no wake word).
         """
         options = self.entry.options or self.entry.data
         llm_api_id = options.get(CONF_LLM_HASS_API, "assist")
 
-        # Generate conversation_id if not provided
-        conversation_id = user_input.conversation_id or str(uuid4())
+        conversation_id = chat_log.conversation_id
 
         # Who is this? HA context user, else the voice speaker (Assist Speaker ID,
         # optional), else nobody. Same three values the app chat path sends.
@@ -198,6 +202,13 @@ class HGAConversationEntity(
                     conversation_id
                 ) or None,
                 language=user_input.language,
+                messages=history_messages(chat_log.content),
+            )
+
+            chat_log.async_add_assistant_content_without_tools(
+                conversation.AssistantContent(
+                    agent_id=self.entity_id, content=response_text
+                )
             )
 
             # Build response
@@ -207,6 +218,7 @@ class HGAConversationEntity(
             return conversation.ConversationResult(
                 response=intent_response,
                 conversation_id=conversation_id,
+                continue_conversation=asks_follow_up(response_text),
             )
 
         except Exception as e:
