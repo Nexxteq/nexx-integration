@@ -126,9 +126,11 @@ class HGAConversationEntity(
         #     device_id=user_input.device_id,
         # )
         # if native_response:
-        #     # Store exchange for injection into next LLM conversation
-        #     runtime_data.store_native_exchange(
-        #         conversation_id, user_input.text, native_response
+        #     # Keep the exchange in the chat log: the next turn sends it as history
+        #     chat_log.async_add_assistant_content_without_tools(
+        #         conversation.AssistantContent(
+        #             agent_id=self.entity_id, content=native_response
+        #         )
         #     )
         #     intent_response = intent.IntentResponse(language=user_input.language)
         #     intent_response.async_set_speech(native_response)
@@ -198,9 +200,6 @@ class HGAConversationEntity(
                 ha_token=identity.ha_token,
                 ha_tools=pushed_tools,
                 ha_api_prompt=pushed_api_prompt,
-                prior_native_exchanges=runtime_data.pop_native_exchanges(
-                    conversation_id
-                ) or None,
                 language=user_input.language,
                 messages=history_messages(chat_log.content),
             )
