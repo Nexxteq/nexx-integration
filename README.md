@@ -12,7 +12,7 @@ store.
 
 ## Requirements
 
-- Home Assistant **2024.10.0** or newer.
+- Home Assistant **2025.4.0** or newer.
 - The **Nexx Conversation** add-on installed and running (from the `nexx-addons`
   store). The add-on holds your own API keys (OpenAI, etc.) — this integration
   stores no provider secrets.

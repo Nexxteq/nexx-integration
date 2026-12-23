@@ -41,7 +41,7 @@
 ## Task 3: box test (spoken)
 
 - Dev tag `v1.7.0-dev.54.1` (manifest first), install via HACS on the box.
-- Pipeline on the Batcave Voice PE: "Local fallback" with the Nexx agent (journaled, reverted at reset); mute the other satellites (journaled).
+- Pipeline on the test Voice PE: "Local fallback" with the Nexx agent (journaled, reverted at reset); mute the other satellites (journaled).
 - Spoken: "Hey Jarvis, turn on the light" (ambiguous → agent asks which one) → answer without wake word → check the pipeline run: second run starts without wake word, same `conversation_id`, answer used the context. Then a plain command → reply "Done." → no follow-up run.
 
 ## Progress log
