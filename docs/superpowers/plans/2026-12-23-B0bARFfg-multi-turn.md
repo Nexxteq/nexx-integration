@@ -4,7 +4,7 @@
 
 **Goal:** When the Nexx agent ends a reply with a question, the Voice PE reopens the mic, and the answer (no wake word) lands in the same conversation with the earlier turns as context. No mic reopen after "Done."
 
-**Architecture:** Only `nexx_integration` changes. The conversation entity moves from overriding `async_process` to HA's standard `_async_handle_message(user_input, chat_log)`: HA's base `ConversationEntity.async_process` opens the chat session and the per-`conversation_id` `ChatLog` (5-min expiry, same id the satellite reuses). We send the log's user/assistant text turns to the add-on as `messages` (field already in the `/api/conversation` contract, used by the app), add the reply to the log as `AssistantContent`, and return `continue_conversation=True` only when the reply ends with a question mark. The add-on stays stateless: no add-on change.
+**Architecture:** Mainly `nexx_integration` (plus one prompt line in the Conversation add-on, chunk 3). The conversation entity moves from overriding `async_process` to HA's standard `_async_handle_message(user_input, chat_log)`: HA's base `ConversationEntity.async_process` opens the chat session and the per-`conversation_id` `ChatLog` (5-min expiry, same id the satellite reuses). We send the log's user/assistant text turns to the add-on as `messages` (field already in the `/api/conversation` contract, used by the app), add the reply to the log as `AssistantContent`, and return `continue_conversation=True` only when the reply ends with a question mark. The add-on stays stateless.
 
 **Tech Stack:** Python, HA custom integration, pytest (pure-Python tests that load modules by path).
 
@@ -19,7 +19,8 @@
 |---|---|---|---|
 | 1 | nexx-integration | `core/chat_history.py` (pure helpers) + tests | done |
 | 2 | nexx-integration | `conversation.py` → `_async_handle_message` + chat log + `continue_conversation` | done |
-| 3 | box | dev tag, install, spoken test on the Voice PE (Local fallback pipeline) | not started |
+| 3 | nexx-conversation | prompt: a question to the user is the last sentence, ending in '?' (branch thomas/B0bARFfg-multi-turn, 97c05ec) | done |
+| 4 | box | dev tags, install, spoken test on the Voice PE (Local fallback pipeline) | in progress |
 
 ## Task 1: pure helpers
 
@@ -44,5 +45,9 @@
 - Pipeline on the test Voice PE: "Local fallback" with the Nexx agent (journaled, reverted at reset); mute the other satellites (journaled).
 - Spoken: "Hey Jarvis, turn on the light" (ambiguous → agent asks which one) → answer without wake word → check the pipeline run: second run starts without wake word, same `conversation_id`, answer used the context. Then a plain command → reply "Done." → no follow-up run.
 
+## Chunk 3: why the prompt line
+Text check on the box (dev.54.1): history works ("The office" was answered in the context of "How many lights are in the room?"), but clarifications came back as "Which room do you mean? Please specify the area." or "... Let me know which room you mean if you want details." Neither ends with "?", so the mic would not reopen. One line in the REPLY LENGTH rule (`core/prompts.py`) asks for the question as the last sentence, nothing after it, and names "just ask" as an ending not to use. Test: `tests/core/test_prompts.py::test_a_question_to_the_user_is_the_last_sentence`.
+
 ## Progress log
 - 2026-12-23: phase 2 done, plan written; chunks 1–2 built (TDD).
+- 2026-12-23: integration v1.7.0-dev.54.1 on the box; text check found the question-shape gap; chunk 3 built, add-on v2.9.0-dev.54.1 building.
