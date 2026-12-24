@@ -55,7 +55,7 @@ from .core.ha_primitives import (
 from .core.automation_merge import config_hash
 from .core.app_report_view import HGAAppReportView
 from .core.capabilities_view import HGACapabilitiesView
-from .core.runtime import HGAData
+from .core.runtime import LLM_API_RELEASE_DELAY_SECONDS, HGAData
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
@@ -727,9 +727,15 @@ class HGAChatView(HomeAssistantView):
                 })
 
             finally:
-                # Unregister LLM API after conversation completes
-                self._runtime_data.unregister_llm_api(conversation_id)
-                _LOGGER.debug("Unregistered LLM API for chat session %s", conversation_id)
+                # Release the LLM API a little after the reply: the add-on may
+                # still run late tool calls for this turn (card #74).
+                if llm_api:
+                    self._hass.loop.call_later(
+                        LLM_API_RELEASE_DELAY_SECONDS,
+                        self._runtime_data.release_llm_api,
+                        conversation_id,
+                        llm_api,
+                    )
 
         except Exception as e:
             _LOGGER.exception("Chat request failed")
