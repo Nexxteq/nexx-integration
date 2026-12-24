@@ -41,3 +41,47 @@ send_notification:
       description: Optional extra key/value strings for the app (for example a screen to open).
       selector:
         object:
+
+create_invitation:
+  name: Create customer invitation
+  description: >-
+    Admin only. Creates a one-time invitation for a new customer account in the
+    Nexx app. Returns a code to type and a link (share it or turn it into a QR; only for an https home address, otherwise the link is empty and the code is used).
+    The secrets are shown only once.
+  fields:
+    valid_days:
+      name: Valid for (days)
+      default: 7
+      selector:
+        number:
+          min: 1
+          max: 30
+    note:
+      name: Note
+      description: Optional label to recognise the invitation later (no personal data needed).
+      example: "Main bedroom tablet"
+      selector:
+        text:
+    ha_url:
+      name: Home Assistant URL
+      description: >-
+        Address the app uses to reach this home. Defaults to the external URL
+        set in Settings → System → Network.
+      example: "https://home.example.com"
+      selector:
+        text:
+          type: url
+
+list_invitations:
+  name: List customer invitations
+  description: Admin only. Lists the invitations that are still open (not used, not expired).
+
+revoke_invitation:
+  name: Revoke customer invitation
+  description: Admin only. Cancels an open invitation so its code and link stop working.
+  fields:
+    invitation_id:
+      name: Invitation id
+      required: true
+      selector:
+        text:

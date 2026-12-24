@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  Customer invitation landing page (card #55). Serve at https://app.nexxteq.com/join
+  The invitation is in the #fragment (h = the home's address, c = the one-time code).
+  Browsers never send a fragment to the server, so it is not in any server log.
+  With the app installed, iOS/Android open the app directly (universal / app links,
+  files in well-known/), so this page shows only when the app is missing or the link
+  was opened inside another app's browser. On iOS it then hands the link to the app
+  (nexxteq://join#...). No cookies, no tracking.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Nexxteq invitation</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       background:#111;color:#eee;font-family:-apple-system,Helvetica,Arial,sans-serif;text-align:center}
+  main{max-width:340px;padding:24px}
+  h1{font-size:22px;margin:0 0 8px}
+  p{color:#bbb;line-height:1.45;font-size:15px}
+  a.b{display:block;margin:22px 0 10px;padding:14px;border:1px solid #fff;border-radius:8px;color:#fff;text-decoration:none;font-size:16px}
+</style>
+</head>
+<body>
+<main>
+  <h1>You're invited to your Nexxteq home</h1>
+  <p id="msg">Opening the Nexxteq app…</p>
+  <a class="b" id="open" href="nexxteq://join">Open in the Nexxteq app</a>
+  <p>Don't have the app yet? Install Nexxteq from the App Store or Google Play, then open this link again.</p>
+</main>
+<script>
+  (function () {
+    var hash = window.location.hash || "";
+    var target = "nexxteq://join" + hash;
+    document.getElementById("open").setAttribute("href", target);
+    if (hash.indexOf("c=") === -1) {
+      document.getElementById("msg").textContent = "This invitation link is incomplete. Ask your installer for a new one.";
+      return;
+    }
+    // Android: nexxteq:// belongs to the login redirect, so no hand-off there;
+    // a verified app link already opens the app when it is installed.
+    if (/android/i.test(navigator.userAgent)) {
+      document.getElementById("open").style.display = "none";
+      document.getElementById("msg").textContent = "Install the Nexxteq app, then open this link again.";
+      return;
+    }
+    window.location.href = target;
+  })();
+</script>
+</body>
+</html>
