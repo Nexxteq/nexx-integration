@@ -4,7 +4,7 @@
   "after_dependencies": ["recorder"],
   "codeowners": ["@Muffles"],
   "config_flow": true,
-  "dependencies": ["conversation", "http"],
+  "dependencies": ["conversation", "http", "timer"],
   "documentation": "https://github.com/Nexxteq/nexx-integration",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Nexxteq/nexx-integration/issues",

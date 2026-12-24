@@ -19,7 +19,7 @@ from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.helpers import llm
 from homeassistant.loader import async_get_integration
 
@@ -56,6 +56,8 @@ from .core.automation_merge import config_hash
 from .core.app_report_view import HGAAppReportView
 from .core.capabilities_view import HGACapabilitiesView
 from .core.runtime import LLM_API_RELEASE_DELAY_SECONDS, HGAData
+from .core import timer_legacy
+from .core.timer_contract import legacy_cancel_args
 from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
@@ -70,6 +72,12 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.CONVERSATION]
+
+TIMER_PRIMITIVES = {
+    "_timer_create": "async_create",
+    "_timer_list": "async_list",
+    "_timer_cancel": "async_cancel",
+}
 
 
 def _is_privileged(request: web.Request) -> bool:
@@ -135,100 +143,73 @@ def _create_automation_cleanup_handler(hass: HomeAssistant):
 
 
 async def _cleanup_orphaned_timer_automations(hass: HomeAssistant) -> dict[str, Any]:
-    """
-    Find and delete [HGA Timer] automations whose timers are not running.
+    """Delete old ``[HGA Timer…`` automations whose pool timer is idle or gone.
 
-    This cleans up orphaned automations when timers are cancelled externally
-    (e.g., via HA UI) without going through the cancel_timed_action tool.
+    Legacy (card #77): timers made by an older add-on. Paused is not an orphan.
     """
     automations = await _read_automations_file(hass)
+    checked = [a for a in automations if timer_legacy.timer_of(a)]
 
-    # Find HGA Timer automations
-    hga_timer_automations = [
-        a for a in automations
-        if a.get("alias", "").startswith("[HGA Timer]")
-    ]
+    def _state_of(entity_id: str) -> str | None:
+        state = hass.states.get(entity_id)
+        return state.state if state else None
 
-    if not hga_timer_automations:
-        return {
-            "success": True,
-            "message": "No HGA Timer automations found",
-            "deleted_count": 0,
-            "deleted_automations": [],
-        }
-
-    # Check each automation's timer status
-    orphaned = []
-    for auto in hga_timer_automations:
-        description = auto.get("description", "")
-        automation_id = auto.get("id")
-        alias = auto.get("alias", "")
-
-        # Extract timer entity ID from description (format: "Timer: timer.hga_X")
-        timer_entity_id = None
-        if "Timer: " in description:
-            # Parse "Timer: timer.hga_1" from description
-            start = description.find("Timer: ") + len("Timer: ")
-            remaining = description[start:]
-            # Find the end of the timer entity ID (next period+space or end of string)
-            if ". " in remaining:
-                timer_entity_id = remaining[:remaining.find(". ")]
-            else:
-                timer_entity_id = remaining.split()[0] if remaining else None
-
-        if not timer_entity_id:
-            # Can't determine timer, skip
-            _LOGGER.warning("Could not extract timer ID from automation %s", automation_id)
-            continue
-
-        # Check timer state
-        timer_state = hass.states.get(timer_entity_id)
-        if timer_state is None:
-            # Timer doesn't exist - orphaned
-            orphaned.append({
-                "automation_id": automation_id,
-                "alias": alias,
-                "timer_entity_id": timer_entity_id,
-                "reason": "timer_not_found",
-            })
-        elif timer_state.state in ("idle", "paused"):
-            # Timer is not active - orphaned
-            orphaned.append({
-                "automation_id": automation_id,
-                "alias": alias,
-                "timer_entity_id": timer_entity_id,
-                "reason": f"timer_{timer_state.state}",
-            })
-
-    if not orphaned:
-        return {
-            "success": True,
-            "message": "No orphaned timer automations found",
-            "checked_count": len(hga_timer_automations),
-            "deleted_count": 0,
-            "deleted_automations": [],
-        }
-
-    # Delete orphaned automations
     deleted = []
-    for item in orphaned:
-        success = await _delete_automation_by_id(hass, item["automation_id"])
-        if success:
+    for item in timer_legacy.orphans(automations, _state_of):
+        if await _delete_automation_by_id(hass, item["automation_id"]):
             deleted.append(item)
             _LOGGER.info(
-                "Cleaned up orphaned timer automation: %s (timer %s was %s)",
-                item["alias"],
-                item["timer_entity_id"],
-                item["reason"],
+                "Cleaned up orphaned timer automation: %s (timer %s, %s)",
+                item["alias"], item["timer_entity_id"], item["reason"],
             )
-
     return {
         "success": True,
         "message": f"Deleted {len(deleted)} orphaned timer automation(s)",
-        "checked_count": len(hga_timer_automations),
+        "checked_count": len(checked),
         "deleted_count": len(deleted),
         "deleted_automations": deleted,
     }
+
+
+async def _legacy_cancel(hass: HomeAssistant, timer_entity_id: str) -> dict[str, Any]:
+    """Old app cancel of a pool helper: cancel it and delete its automations."""
+    try:
+        await hass.services.async_call(
+            "timer", "cancel", {"entity_id": timer_entity_id}, blocking=True
+        )
+    except Exception as err:  # helper may be gone; still clean the automation
+        _LOGGER.warning("Legacy cancel of %s: %s", timer_entity_id, err)
+    automations = await _read_automations_file(hass)
+    deleted = [
+        automation_id
+        for automation_id in timer_legacy.automations_for(automations, timer_entity_id)
+        if await _delete_automation_by_id(hass, automation_id)
+    ]
+    return {
+        "success": True,
+        "data": {"timer_entity_id": timer_entity_id, "deleted_automations": deleted},
+    }
+
+
+async def _timer_tool(
+    hass: HomeAssistant, tool_name: Any, tool_args: Any
+) -> dict[str, Any] | None:
+    """Timer primitives (contract v1) and the old app's cancel; None = not a timer call."""
+    if tool_name == "cancel_timed_action":
+        contract_args = legacy_cancel_args(tool_name, tool_args)
+        if contract_args is not None:
+            tool_name, tool_args = "_timer_cancel", contract_args
+        else:
+            entity_id = tool_args.get("timer_entity_id") if isinstance(tool_args, dict) else None
+            if timer_legacy.is_pool_helper(entity_id):
+                return await _legacy_cancel(hass, entity_id)
+            return {"success": False, "error": "Unknown timer", "code": "invalid_args"}
+    if tool_name not in TIMER_PRIMITIVES:
+        return None
+    manager = hass.data.get(DOMAIN, {}).get("timers")
+    if manager is None:
+        return {"success": False, "error": "Timers not set up", "code": "timer_unavailable"}
+    return await getattr(manager, TIMER_PRIMITIVES[tool_name])(tool_args)
 
 
 def _format_tool_for_openai(
@@ -455,6 +436,10 @@ class HGAToolCallbackView(HomeAssistantView):
                 "_query_history": query_history,
                 "_get_camera_image": get_camera_image,
             }
+
+            timer_reply = await _timer_tool(self._hass, tool_name, tool_args)
+            if timer_reply is not None:
+                return web.json_response(timer_reply)
 
             handler = PRIMITIVES.get(tool_name)
             if handler:
@@ -1130,9 +1115,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             "Set livekit_url, livekit_api_key, and livekit_api_secret to enable."
         )
 
-    # Register cleanup event listener for timer automations
-    hass.bus.async_listen("hga_automation_cleanup", _create_automation_cleanup_handler(hass))
+    # Register cleanup event listener for timer automations (legacy pool timers).
+    # async_reload_entry calls unload/setup directly (entry.async_on_unload
+    # callbacks don't run there), so the previous setup's listener is dropped here.
+    if (unsub := domain_data.pop("automation_cleanup_unsub", None)) is not None:
+        unsub()
+    domain_data["automation_cleanup_unsub"] = hass.bus.async_listen(
+        "hga_automation_cleanup", _create_automation_cleanup_handler(hass)
+    )
     _LOGGER.info("Registered automation cleanup event listener")
+
+    # Timers owned by the integration (card #77, timer contract v1).
+    await _async_setup_timers(hass, entry, domain_data)
 
     # Start background sweeper for stale llm_api registrations.
     # Voice sessions register an llm_api on session creation but the
@@ -1175,6 +1169,63 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     _LOGGER.info("Nexx Integration setup complete")
     return True
+
+
+async def _async_setup_timers(
+    hass: HomeAssistant, entry: HGAConfigEntry, domain_data: dict[str, Any]
+) -> None:
+    """Start the timer manager and clean old pool-timer automations once."""
+    from homeassistant.helpers.start import async_at_started
+
+    from .core.timer_entities import TimerEntities
+    from .core.timer_service import TimerManager
+    from .core.timer_store import TimerStore
+
+    # One manager per process: async_reload_entry calls unload/setup directly
+    # and skips entry.async_on_unload callbacks, so stop the previous one here.
+    if (previous := domain_data.pop("timers", None)) is not None:
+        previous.async_stop()
+    if (unsub := domain_data.pop("timers_at_started_unsub", None)) is not None:
+        unsub()
+
+    manager = TimerManager(
+        hass,
+        TimerStore(hass),
+        TimerEntities(hass),
+        # Same moment async_at_started fires: devices are loaded by then.
+        is_started=lambda: hass.state is CoreState.running,
+    )
+    try:
+        await manager.async_start()
+    except Exception:
+        _LOGGER.exception("Timers could not start; timer tools answer timer_unavailable")
+        manager.async_stop()
+        return
+    domain_data["timers"] = manager
+
+    @callback
+    def _stop_timers() -> None:
+        manager.async_stop()
+        if domain_data.get("timers") is manager:
+            domain_data.pop("timers")
+
+    entry.async_on_unload(_stop_timers)
+
+    async def _at_started(_hass: HomeAssistant) -> None:
+        # Timers that ended while HA was down, now that devices are loaded.
+        try:
+            await manager.async_run_pending()
+        except Exception:
+            _LOGGER.exception("Running timers that ended during the restart failed")
+        # Old pool-timer automations (automations are loaded by now).
+        try:
+            result = await _cleanup_orphaned_timer_automations(hass)
+            _LOGGER.info("Start-up timer cleanup: %s", result["message"])
+        except Exception:
+            _LOGGER.exception("Start-up timer cleanup failed")
+
+    # Once HA has started; right away on an entry reload.
+    domain_data["timers_at_started_unsub"] = async_at_started(hass, _at_started)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
