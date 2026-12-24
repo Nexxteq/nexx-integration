@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from homeassistant.components import conversation
 from homeassistant.components.conversation import trace
@@ -24,7 +23,9 @@ from .const import DOMAIN
 from .floor_context import enrich_api_prompt
 from .prompt_compact import is_excluded_tool
 from .native_intent import try_native_intent
+from .core.chat_history import asks_follow_up, history_messages
 from .core.identity import identity_for_conversation
+from .core.runtime import LLM_API_RELEASE_DELAY_SECONDS
 from .core.speaker import extra_prompt
 
 if TYPE_CHECKING:
@@ -84,19 +85,23 @@ class HGAConversationEntity(
         conversation.async_unset_agent(self.hass, self.entry)
         await super().async_will_remove_from_hass()
 
-    async def async_process(
-        self, user_input: conversation.ConversationInput
+    async def _async_handle_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         """Process a conversation turn via the add-on.
 
-        The add-on uses a pull model: it fetches tools from /api/hga/tools
-        and derives the callback URL from its HA_URL config.
+        HA's ConversationEntity.async_process opens the chat session and its
+        chat log (kept 5 minutes per conversation_id; a voice satellite reuses
+        the id for its follow-up) and has already added this user turn. The
+        log's earlier turns go to the add-on as history, and a reply that ends
+        with a question asks the satellite to listen again (no wake word).
         """
         options = self.entry.options or self.entry.data
         llm_api_id = options.get(CONF_LLM_HASS_API, "assist")
 
-        # Generate conversation_id if not provided
-        conversation_id = user_input.conversation_id or str(uuid4())
+        conversation_id = chat_log.conversation_id
 
         # Who is this? HA context user, else the voice speaker (Assist Speaker ID,
         # optional), else nobody. Same three values the app chat path sends.
@@ -122,9 +127,11 @@ class HGAConversationEntity(
         #     device_id=user_input.device_id,
         # )
         # if native_response:
-        #     # Store exchange for injection into next LLM conversation
-        #     runtime_data.store_native_exchange(
-        #         conversation_id, user_input.text, native_response
+        #     # Keep the exchange in the chat log: the next turn sends it as history
+        #     chat_log.async_add_assistant_content_without_tools(
+        #         conversation.AssistantContent(
+        #             agent_id=self.entity_id, content=native_response
+        #         )
         #     )
         #     intent_response = intent.IntentResponse(language=user_input.language)
         #     intent_response.async_set_speech(native_response)
@@ -194,10 +201,14 @@ class HGAConversationEntity(
                 ha_token=identity.ha_token,
                 ha_tools=pushed_tools,
                 ha_api_prompt=pushed_api_prompt,
-                prior_native_exchanges=runtime_data.pop_native_exchanges(
-                    conversation_id
-                ) or None,
                 language=user_input.language,
+                messages=history_messages(chat_log.content),
+            )
+
+            chat_log.async_add_assistant_content_without_tools(
+                conversation.AssistantContent(
+                    agent_id=self.entity_id, content=response_text
+                )
             )
 
             # Build response
@@ -207,6 +218,7 @@ class HGAConversationEntity(
             return conversation.ConversationResult(
                 response=intent_response,
                 conversation_id=conversation_id,
+                continue_conversation=asks_follow_up(response_text),
             )
 
         except Exception as e:
@@ -224,7 +236,12 @@ class HGAConversationEntity(
             )
 
         finally:
-            # Unregister the LLM API after conversation completes
+            # Release the LLM API a little after the reply: the add-on may
+            # still run late tool calls for this turn (card #74).
             if llm_api:
-                runtime_data.unregister_llm_api(conversation_id)
-                _LOGGER.debug("Unregistered LLM API for conversation %s", conversation_id)
+                self.hass.loop.call_later(
+                    LLM_API_RELEASE_DELAY_SECONDS,
+                    runtime_data.release_llm_api,
+                    conversation_id,
+                    llm_api,
+                )
