@@ -74,6 +74,7 @@ class FakeStates:
 
 class FakeHass:
     def __init__(self):
+        self.is_running = True
         self.bus = FakeBus()
         self.services = FakeServices()
         self.states = FakeStates()
@@ -401,6 +402,38 @@ async def test_startup_timer_that_ended_while_down_finishes():
         ("homeassistant", rec["end_action"], e) for e in rec["entity_ids"]
     ]
     assert t.manager.records == {} and t.entities.entities == set()
+
+
+@pytest.mark.asyncio
+async def test_startup_finish_waits_until_ha_has_started():
+    rec = _stored(0, finishes_at=(NOW - timedelta(minutes=5)).isoformat())
+    t = _manager([rec])
+    t.hass.is_running = False
+    await t.manager.async_start()
+    # HA's own restore also fires timer.finished for it: queued once, not run
+    await t.hass.bus.fire(
+        "timer.finished", {"entity_id": rec["timer_entity_id"], "finished_at": rec["finishes_at"]}
+    )
+    assert t.hass.services.calls == []
+    assert rec["id"] in t.manager.records
+    t.hass.is_running = True
+    await t.manager.async_run_pending()
+    assert t.hass.services.calls == [
+        ("homeassistant", rec["end_action"], e) for e in rec["entity_ids"]
+    ]
+    assert t.manager.records == {} and t.entities.entities == set()
+    await t.manager.async_run_pending()
+    assert len(t.hass.services.calls) == len(rec["entity_ids"])
+
+
+@pytest.mark.asyncio
+async def test_cancel_returns_the_current_state():
+    t = _manager()
+    await t.manager.async_start()
+    a = (await t.manager.async_create(CREATE))["data"]["timer"]
+    t.entities.pause(a["timer_entity_id"])  # no event handled yet
+    reply = await t.manager.async_cancel({"id": a["id"]})
+    assert reply["data"]["cancelled"]["state"] == "paused"
 
 
 @pytest.mark.asyncio

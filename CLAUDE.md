@@ -204,6 +204,8 @@ Business logic tools (orchestrated in add-on, call primitives above):
 ### Timers (card #77, contract `docs/contracts/timer-contract.md`)
 - `core/timer_service.py` `TimerManager`, kept in `hass.data[DOMAIN]["timers"]`. Set-up: load store → listen to `timer.*` events → re-add every stored timer (HA restores it; no saved state → rebuilt from the record; ended while down → finished now). An `after_delay` action more than 30 min late is skipped (`TIMER_MISSED`); a `for_duration` undo always runs.
 - Device operations: `homeassistant.turn_on/turn_off/toggle` (covers included).
+- Timers that end while HA is starting are queued and run at `async_at_started` (device integrations loaded). Delivery is at-least-once: a finish not yet saved when HA stops runs again at start-up.
+- `async_reload_entry` calls unload/setup directly (no `async_on_unload` callbacks), so `_async_setup_timers` stops the previous manager itself. While the entry is unloaded, timers keep counting but nothing acts; the next setup finishes any that ended (state idle, record still stored).
 - HA has no public API to create timer helpers from an integration, so `core/timer_entities.py` adds `NexxTimer(Timer)` entities to HA's timer component (`DATA_TIMER`). No unique_id → no registry entries. If HA changes this, `_timer_*` answer `timer_unavailable`. Checked against HA 2026.12.2.
 - The app reads the `timer.hga_<hex>` entities (attribute `nexx_timer: 1`) and controls them with HA's `timer.*` services; no new endpoint.
 - Legacy (one release): `hga_automation_cleanup` listener, `/api/hga/timer_cleanup`, and a start-up cleanup delete `[HGA Timer…` automations whose pool timer is idle or gone (paused is kept).

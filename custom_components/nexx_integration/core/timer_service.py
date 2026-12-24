@@ -68,12 +68,17 @@ class TimerManager:
         store: Any,
         entities: Any,
         now: Callable[[], datetime] = _utcnow,
+        is_started: Callable[[], bool] | None = None,
     ) -> None:
         self.hass = hass
         self._store = store
         self._entities = entities
         self._now = now
+        self._is_started = is_started or (lambda: bool(hass.is_running))
         self._unsubs: list[Callable[[], None]] = []
+        # Finishes seen while HA is still starting: run once it has started,
+        # so the device integrations are loaded (timer id -> planned end).
+        self._pending: dict[str, Any] = {}
 
     @property
     def records(self) -> dict[str, dict[str, Any]]:
@@ -114,8 +119,16 @@ class TimerManager:
                 _LOGGER.exception("Could not restore timer %s", record["id"])
 
     def async_stop(self) -> None:
+        """Stop listening. Records stay stored; entities that end meanwhile are
+        finished by the next start (their state is idle, the record remains)."""
         while self._unsubs:
             self._unsubs.pop()()
+
+    async def async_run_pending(self) -> None:
+        """Run the finishes that came in while HA was starting."""
+        pending, self._pending = self._pending, {}
+        for timer_id, finished_at in pending.items():
+            await self._finish(timer_id, finished_at)
 
     async def _recover(self, record: dict[str, Any]) -> None:
         """After adding the entity: keep HA's restored state, or rebuild it."""
@@ -125,8 +138,8 @@ class TimerManager:
             self._sync(record)
             await self._store.async_save()
             return
-        if record["id"] not in self.records:
-            return  # already finished
+        if record["id"] not in self.records or record["id"] in self._pending:
+            return  # already finished, or finishing once HA has started
         if record["state"] == "paused":
             self._entities.start(entity_id, record["remaining_seconds"])
             self._entities.pause(entity_id)
@@ -134,7 +147,7 @@ class TimerManager:
             finishes_at = _parse_time(record["finishes_at"])
             left = (finishes_at - self._now()).total_seconds()
             if left <= 0:
-                await self._finish(record["id"], record["finishes_at"])
+                await self._finish_when_running(record["id"], record["finishes_at"])
                 return
             self._entities.start(entity_id, math.ceil(left))
         self._sync(record)
@@ -193,9 +206,12 @@ class TimerManager:
         timer_id, code = tc.cancel_target(args)
         if code:
             return _error(code, "Give exactly one of id or timer_entity_id")
-        record = self.records.pop(timer_id, None)
+        record = self.records.get(timer_id)
         if record is None:
             return _error("not_found", f"No timer {timer_id}")
+        self._sync(record)
+        self.records.pop(timer_id)
+        self._pending.pop(timer_id, None)
         await self._store.async_save()
         entity_id = record["timer_entity_id"]
         try:
@@ -217,7 +233,7 @@ class TimerManager:
         if record is None:
             return
         if event.event_type == "timer.finished":
-            await self._finish(timer_id, event.data.get("finished_at"))
+            await self._finish_when_running(timer_id, event.data.get("finished_at"))
         elif event.event_type == "timer.cancelled":
             self.records.pop(timer_id, None)
             await self._store.async_save()
@@ -226,6 +242,12 @@ class TimerManager:
         else:
             self._sync(record)
             await self._store.async_save()
+
+    async def _finish_when_running(self, timer_id: str, finished_at: Any) -> None:
+        if self._is_started():
+            await self._finish(timer_id, finished_at)
+        else:
+            self._pending.setdefault(timer_id, finished_at)
 
     async def _finish(self, timer_id: str, finished_at: Any) -> None:
         record = self.records.pop(timer_id, None)

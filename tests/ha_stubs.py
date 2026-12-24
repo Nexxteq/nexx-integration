@@ -36,6 +36,7 @@ _STUBS: dict[str, dict] = {
         "Platform": types.SimpleNamespace(CONVERSATION="conversation"),
     },
     "homeassistant.core": {"HomeAssistant": type("HomeAssistant", (), {}),
+                           "CoreState": type("CoreState", (), {"running": "RUNNING"}),
                            "State": type("State", (), {}),
                            "Event": type("Event", (), {}),
                            "callback": lambda fn: fn},

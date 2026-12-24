@@ -19,7 +19,7 @@ from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.helpers import llm
 from homeassistant.loader import async_get_integration
 
@@ -1110,11 +1110,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         )
 
     # Register cleanup event listener for timer automations (legacy pool timers).
-    # Unsubscribed on unload, so a reload doesn't stack a second listener.
-    entry.async_on_unload(
-        hass.bus.async_listen(
-            "hga_automation_cleanup", _create_automation_cleanup_handler(hass)
-        )
+    # async_reload_entry calls unload/setup directly (entry.async_on_unload
+    # callbacks don't run there), so the previous setup's listener is dropped here.
+    if (unsub := domain_data.pop("automation_cleanup_unsub", None)) is not None:
+        unsub()
+    domain_data["automation_cleanup_unsub"] = hass.bus.async_listen(
+        "hga_automation_cleanup", _create_automation_cleanup_handler(hass)
     )
     _LOGGER.info("Registered automation cleanup event listener")
 
@@ -1174,7 +1175,20 @@ async def _async_setup_timers(
     from .core.timer_service import TimerManager
     from .core.timer_store import TimerStore
 
-    manager = TimerManager(hass, TimerStore(hass), TimerEntities(hass))
+    # One manager per process: async_reload_entry calls unload/setup directly
+    # and skips entry.async_on_unload callbacks, so stop the previous one here.
+    if (previous := domain_data.pop("timers", None)) is not None:
+        previous.async_stop()
+    if (unsub := domain_data.pop("timers_at_started_unsub", None)) is not None:
+        unsub()
+
+    manager = TimerManager(
+        hass,
+        TimerStore(hass),
+        TimerEntities(hass),
+        # Same moment async_at_started fires: devices are loaded by then.
+        is_started=lambda: hass.state is CoreState.running,
+    )
     try:
         await manager.async_start()
     except Exception:
@@ -1191,15 +1205,21 @@ async def _async_setup_timers(
 
     entry.async_on_unload(_stop_timers)
 
-    async def _legacy_cleanup(_hass: HomeAssistant) -> None:
+    async def _at_started(_hass: HomeAssistant) -> None:
+        # Timers that ended while HA was down, now that devices are loaded.
+        try:
+            await manager.async_run_pending()
+        except Exception:
+            _LOGGER.exception("Running timers that ended during the restart failed")
+        # Old pool-timer automations (automations are loaded by now).
         try:
             result = await _cleanup_orphaned_timer_automations(hass)
             _LOGGER.info("Start-up timer cleanup: %s", result["message"])
         except Exception:
             _LOGGER.exception("Start-up timer cleanup failed")
 
-    # Once HA has started (automations loaded); right away on an entry reload.
-    entry.async_on_unload(async_at_started(hass, _legacy_cleanup))
+    # Once HA has started; right away on an entry reload.
+    domain_data["timers_at_started_unsub"] = async_at_started(hass, _at_started)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
