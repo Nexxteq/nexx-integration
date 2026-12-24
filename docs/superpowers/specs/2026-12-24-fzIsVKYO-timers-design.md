@@ -42,7 +42,7 @@ Manifest: `"dependencies"` gains `"timer"`.
 - `core/timer_store.py`: `Store(hass, 1, "nexx_integration.timers")`, one record per timer, saved
   on every change.
 - `core/timer_entities.py`: the only HA-internal code. Add/remove `timer.hga_<id>` entities,
-  remove leftover registry entries (`timer.hga_<8 hex>`, not in the store) at start-up.
+  no unique_id, so nothing lands in the entity registry and a removed timer leaves nothing behind.
 - `core/timer_service.py`: create (validate → store → entity → `timer.start` → start action),
   list, cancel; listeners for `timer.finished` (run the end action, apply the 30-min late rule,
   remove), `timer.cancelled` (remove), `timer.paused` / `timer.restarted` / `timer.changed`

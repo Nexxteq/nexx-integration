@@ -19,8 +19,8 @@ HA custom integration (domain: `nexx_integration`). Bridges Home Assistant's nat
 - **Tool routing**: Receives tool callback requests from the add-on, dispatches to primitives or HA's LLM API for native tools
 - **Voice session JWT**: Generates LiveKit access tokens with HMAC-SHA256 instance signatures for security isolation
 - **Notification sensors**: Publishes `sensor.nexx_automations_updated` and `sensor.nexx_scenes_updated` for Flutter app state sync
-- **Timer cleanup**: Listens for `hga_automation_cleanup` events to clean up orphaned timer automations (requires HA event bus)
-- **Intentionally thin**: All business logic (timer management, automation orchestration, entity history formatting) lives in the add-on. This integration only provides raw HA access
+- **Timers** (card #77, `docs/contracts/timer-contract.md`): owns timed actions. One HA `timer` entity `timer.hga_<8 hex>` per timer (restore on), record in `.storage/nexx_integration.timers`, runs the device action itself on `timer.finished`. Legacy: cleans old `[HGA Timer…` pool automations
+- **Intentionally thin**: Most business logic (automation orchestration, entity history formatting) lives in the add-on. Timers are the exception: the integration owns them
 
 ---
 
@@ -57,7 +57,12 @@ nexxteq-integration/
     ├── notify.py             # send_notification logic: body, POST /api/notifications/send, system-user token
     ├── ha_primitives.py      # 9 HA primitive operations (call_service, get_states, read/write/upsert automations, etc.)
     ├── runtime.py            # HGAData dataclass. Per-conversation LLM API registry
-    └── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
+    ├── voice_session.py      # HGAVoiceSessionView. LiveKit JWT generation with HMAC-SHA256 signatures
+    ├── timer_contract.py     # Pure timer contract v1 rules (records, create defaults, attributes, cancel args)
+    ├── timer_service.py      # TimerManager: create/list/cancel, finish/cancel/pause listeners, restart recovery (no HA imports)
+    ├── timer_store.py        # Store .storage/nexx_integration.timers
+    ├── timer_entities.py     # ONLY HA-internal timer code: NexxTimer(Timer) added to hass.data[DATA_TIMER].component
+    └── timer_legacy.py       # Pure helpers for old pool timers (timer.hga_1..5 + [HGA Timer… automations)
 ```
 
 ---
@@ -126,13 +131,16 @@ HA Primitives (thin operations, no business logic):
   - _query_history           → recorder significant states query (raw data)
   - _get_camera_image        → camera.async_get_image → base64
   - _notify_scene_change     → updates sensor.nexx_scenes_updated (legacy)
+  - _timer_create / _timer_list / _timer_cancel → TimerManager (timer contract v1)
+  - cancel_timed_action (old app, tool_callback/flutter_cancel) → _timer_cancel for timer.hga_<hex>,
+    legacy cancel (timer.cancel + delete its [HGA Timer… automation) for timer.hga_1..5
 
 HA-native tools (delegated to LLM API):
   - Any other tool_name → llm_api.async_call_tool(ToolInput)
   - On-demand LLM API creation if none registered (e.g., agents-playground)
 
 Business logic tools (orchestrated in add-on, call primitives above):
-  - create_timed_action, list_active_timers, cancel_timed_action
+  - create_timed_action, list_active_timers, cancel_timed_action (call the _timer_* primitives; older add-ons still write [HGA Timer… automations)
   - add_automation, get_automations, update_automation
   - get_entity_history
 ```
@@ -193,10 +201,12 @@ Business logic tools (orchestrated in add-on, call primitives above):
 - Integration also serves tools at `GET /api/hga/tools` for voice sessions (worker prewarm/cache) and backward compatibility
 - Keeps sensitive data (entity lists, tool schemas) server-side
 
-### Timer Cleanup (integration-side)
-- Timer-finished automations fire `hga_automation_cleanup` event → integration deletes the automation
-- Orphan cleanup via `/api/hga/timer_cleanup` endpoint
-- Timer pool management and automation generation now in add-on (`core/ha_tools.py`)
+### Timers (card #77, contract `docs/contracts/timer-contract.md`)
+- `core/timer_service.py` `TimerManager`, kept in `hass.data[DOMAIN]["timers"]`. Set-up: load store → listen to `timer.*` events → re-add every stored timer (HA restores it; no saved state → rebuilt from the record; ended while down → finished now). An `after_delay` action more than 30 min late is skipped (`TIMER_MISSED`); a `for_duration` undo always runs.
+- Device operations: `homeassistant.turn_on/turn_off/toggle` (covers included).
+- HA has no public API to create timer helpers from an integration, so `core/timer_entities.py` adds `NexxTimer(Timer)` entities to HA's timer component (`DATA_TIMER`). No unique_id → no registry entries. If HA changes this, `_timer_*` answer `timer_unavailable`. Checked against HA 2026.12.2.
+- The app reads the `timer.hga_<hex>` entities (attribute `nexx_timer: 1`) and controls them with HA's `timer.*` services; no new endpoint.
+- Legacy (one release): `hga_automation_cleanup` listener, `/api/hga/timer_cleanup`, and a start-up cleanup delete `[HGA Timer…` automations whose pool timer is idle or gone (paused is kept).
 
 ### Notification Sensors
 - `sensor.nexx_automations_updated` — set on create/update/delete of automations
@@ -232,7 +242,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `/api/hga/automation/{automation_id}` | GET | Yes | `HGAAutomationView` | Returns one raw entry. Any logged-in user: the app reads it with the person's own token. |
 | `/api/hga/automation/{automation_id}` | POST | Privileged | `HGAAutomationView` | Replaces an existing automation, with `if_match` (409, code `conflict`, if it changed meanwhile). POST because the Supervisor proxies only GET, POST and DELETE to `/core/api`. |
 | `/api/hga/automation/{automation_id}` | DELETE | Privileged | `HGAAutomationView` | Deletes automation by ID from automations.yaml. |
-| `/api/hga/timer_cleanup` | POST | Privileged | `HGATimerCleanupView` | Cleans up orphaned HGA timer automations (timers idle/paused/missing). |
+| `/api/hga/timer_cleanup` | POST | Privileged | `HGATimerCleanupView` | Legacy: deletes `[HGA Timer…` automations whose pool timer is idle or missing (paused is kept). Also run once at start-up. |
 | `/api/nexx_api/{path:.*}` | GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS | Yes | `NexxApiProxyView` | Authenticated streaming reverse-proxy to the Nexx API add-on (single HA URL, no `*-api` subdomain). Forwards `Authorization`, strips hop-by-hop headers, 502 on upstream error. |
 
 ---
@@ -252,7 +262,7 @@ All registered as `HomeAssistantView` subclasses in `__init__.py` setup:
 | `core/ha_primitives.py` | 9 HA primitive operations with standard `{success, data/error}` response format. Used by add-on via tool callback. Every write to `automations.yaml` takes one module-level lock. |
 | `core/runtime.py` | `HGAData` dataclass — stores `AddonClient`, instance credentials, per-conversation LLM API map. Type alias `HGAConfigEntry`. |
 | `core/voice_session.py` | `HGAVoiceSessionView` — LiveKit JWT generation. HMAC-SHA256 instance signature computation. Token metadata: thread_id, user_id, instance_id, instance_sig (no ha_token — stored server-side). |
-| `manifest.json` | Integration metadata. Version 1.6.1. Dependencies: `conversation`, `http`. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled). |
+| `manifest.json` | Integration metadata. Version 1.6.1. Dependencies: `conversation`, `http`, `timer`. Requirements: aiofiles, voluptuous-openapi, livekit-api (aiohttp/pyyaml are HA-bundled). |
 
 ---
 
