@@ -71,6 +71,9 @@ class FakeStates:
     def set(self, entity_id, state, attributes):
         self.states[entity_id] = SimpleNamespace(state=state, attributes=attributes)
 
+    def async_set(self, entity_id, state, attributes):
+        self.set(entity_id, state, attributes)
+
 
 class FakeHass:
     def __init__(self):
@@ -177,6 +180,9 @@ async def test_create_for_duration_runs_start_action_and_starts_entity():
     assert t.hass.services.calls == [("homeassistant", "turn_on", "light.kitchen")]
     assert t.hass.states.get(timer["timer_entity_id"]).state == "active"
     assert t.store._disk[timer["id"]]["state"] == "active"
+    # the app re-reads its timer.* ids when this sensor changes
+    sensor = t.hass.states.get("sensor.nexx_automations_updated")
+    assert sensor.attributes == {"reason": "timer_created", "timer_entity_id": timer["timer_entity_id"]}
 
 
 @pytest.mark.asyncio

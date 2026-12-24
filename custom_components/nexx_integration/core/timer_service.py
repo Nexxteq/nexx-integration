@@ -19,6 +19,7 @@ from . import timer_contract as tc
 _LOGGER = logging.getLogger(__name__)
 
 LATE_LIMIT = timedelta(minutes=30)
+APP_SENSOR = "sensor.nexx_automations_updated"
 EVENTS = (
     "timer.finished",
     "timer.cancelled",
@@ -190,6 +191,7 @@ class TimerManager:
         start_errors: list[dict[str, str]] = []
         if record["start_action"]:
             start_errors = await self._run(record["start_action"], record["entity_ids"])
+        self._notify_app("timer_created", record["timer_entity_id"])
         _LOGGER.info("Timer %s created: %s", timer_id, record["name"])
         return {
             "success": True,
@@ -285,6 +287,13 @@ class TimerManager:
             remaining = parse_hms(state.attributes.get("remaining"))
             if remaining:
                 record.update(state="paused", finishes_at=None, remaining_seconds=remaining)
+
+    def _notify_app(self, reason: str, entity_id: str) -> None:
+        """Apps track the timer.* ids they read at load and re-read them when
+        this sensor changes, so a new timer entity shows up as a countdown."""
+        self.hass.states.async_set(
+            APP_SENSOR, self._now().isoformat(), {"reason": reason, "timer_entity_id": entity_id}
+        )
 
     async def _run(self, action: str, entity_ids: list[str]) -> list[dict[str, str]]:
         errors: list[dict[str, str]] = []

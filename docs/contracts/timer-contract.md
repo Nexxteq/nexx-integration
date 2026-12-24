@@ -67,6 +67,9 @@ The app needs no new endpoint. It reads the timer entities it already gets over 
   `finishes_at`, `restore`, `editable: false`, `friendly_name` = `name`).
 - Extra attributes: `nexx_timer: 1` (contract version; marks the entity as a timed action),
   `mode`, `entity_ids`, `start_action`, `end_action`.
+- When a timer is created the integration sets `sensor.nexx_automations_updated` (state = time,
+  attributes `{reason: "timer_created", timer_entity_id}`). The app re-reads its tracked `timer.*`
+  ids when that sensor changes (it already does for automations), so the new entity is tracked.
 - Paused: no `finishes_at`, `remaining` holds the time left. After a finish or cancel HA shows the
   entity `idle` for a moment before it is removed: ignore `idle` `nexx_timer` entities.
 
