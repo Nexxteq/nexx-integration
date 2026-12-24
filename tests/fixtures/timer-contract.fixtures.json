@@ -1,0 +1,93 @@
+{
+  "contract": "timer",
+  "version": 1,
+  "records": [
+    {
+      "id": "3f9a1c07",
+      "timer_entity_id": "timer.hga_3f9a1c07",
+      "name": "Kitchen light for 10 min",
+      "mode": "for_duration",
+      "entity_ids": ["light.kitchen"],
+      "start_action": "turn_on",
+      "end_action": "turn_off",
+      "duration_seconds": 600,
+      "created_at": "2026-01-01T10:00:00+00:00",
+      "state": "active",
+      "finishes_at": "2026-01-01T10:10:00+00:00",
+      "remaining_seconds": null
+    },
+    {
+      "id": "b04e77d2",
+      "timer_entity_id": "timer.hga_b04e77d2",
+      "name": "2 devices in 2 min",
+      "mode": "after_delay",
+      "entity_ids": ["cover.living_room", "switch.fan"],
+      "start_action": null,
+      "end_action": "turn_off",
+      "duration_seconds": 120,
+      "created_at": "2026-01-01T10:00:00+00:00",
+      "state": "paused",
+      "finishes_at": null,
+      "remaining_seconds": 75
+    }
+  ],
+  "invalid_records": [
+    {"why": "id not 8 hex", "patch": {"id": "XYZ", "timer_entity_id": "timer.hga_XYZ"}},
+    {"why": "entity id does not match id", "patch": {"timer_entity_id": "timer.hga_00000000"}},
+    {"why": "unknown mode", "patch": {"mode": "repeat"}},
+    {"why": "after_delay with a start action", "patch": {"mode": "after_delay"}},
+    {"why": "no devices", "patch": {"entity_ids": []}},
+    {"why": "bad entity id", "patch": {"entity_ids": ["kitchen"]}},
+    {"why": "duration too long", "patch": {"duration_seconds": 86401}},
+    {"why": "active without finishes_at", "patch": {"finishes_at": null}},
+    {"why": "unknown state", "patch": {"state": "idle"}}
+  ],
+  "create_requests": [
+    {
+      "why": "for_duration, end action defaults to the opposite",
+      "args": {"mode": "for_duration", "entity_ids": ["light.kitchen"], "action": "turn_on", "duration_seconds": 600},
+      "expect": {"mode": "for_duration", "entity_ids": ["light.kitchen"], "start_action": "turn_on", "end_action": "turn_off", "duration_seconds": 600}
+    },
+    {
+      "why": "after_delay acts only at the end",
+      "args": {"mode": "after_delay", "entity_ids": ["cover.living_room", "switch.fan"], "action": "turn_off", "duration_seconds": 120},
+      "expect": {"mode": "after_delay", "entity_ids": ["cover.living_room", "switch.fan"], "start_action": null, "end_action": "turn_off", "duration_seconds": 120}
+    },
+    {
+      "why": "explicit end action and name are kept",
+      "args": {"mode": "for_duration", "entity_ids": ["switch.heater"], "action": "toggle", "end_action": "turn_off", "duration_seconds": 1800, "name": "Heater half an hour"},
+      "expect": {"mode": "for_duration", "entity_ids": ["switch.heater"], "start_action": "toggle", "end_action": "turn_off", "duration_seconds": 1800, "name": "Heater half an hour"}
+    }
+  ],
+  "create_errors": [
+    {"why": "missing devices", "args": {"mode": "after_delay", "entity_ids": [], "action": "turn_on", "duration_seconds": 60}, "code": "invalid_args"},
+    {"why": "unknown action", "args": {"mode": "after_delay", "entity_ids": ["light.kitchen"], "action": "dim", "duration_seconds": 60}, "code": "invalid_args"},
+    {"why": "zero duration", "args": {"mode": "after_delay", "entity_ids": ["light.kitchen"], "action": "turn_on", "duration_seconds": 0}, "code": "invalid_args"},
+    {"why": "over 24 h", "args": {"mode": "for_duration", "entity_ids": ["light.kitchen"], "action": "turn_on", "duration_seconds": 86401}, "code": "invalid_args"},
+    {"why": "unknown mode", "args": {"mode": "every_day", "entity_ids": ["light.kitchen"], "action": "turn_on", "duration_seconds": 60}, "code": "invalid_args"}
+  ],
+  "entity_states": [
+    {
+      "entity_id": "timer.hga_3f9a1c07",
+      "state": "active",
+      "attributes": {
+        "duration": "0:10:00",
+        "editable": false,
+        "finishes_at": "2026-01-01T10:10:00+00:00",
+        "remaining": "0:10:00",
+        "restore": true,
+        "friendly_name": "Kitchen light for 10 min",
+        "nexx_timer": 1,
+        "mode": "for_duration",
+        "entity_ids": ["light.kitchen"],
+        "start_action": "turn_on",
+        "end_action": "turn_off"
+      }
+    }
+  ],
+  "legacy_cancel": {
+    "tool_name": "cancel_timed_action",
+    "tool_args": {"timer_entity_id": "timer.hga_3f9a1c07", "cleanup": true},
+    "same_as": {"tool_name": "_timer_cancel", "tool_args": {"timer_entity_id": "timer.hga_3f9a1c07"}}
+  }
+}
