@@ -44,10 +44,15 @@ def build_send_body(data: dict[str, Any]) -> dict[str, Any]:
 
 
 async def post_send(
-    session: Any, nexx_api_url: str, access_token: str, body: dict[str, Any], timeout: float = 15
+    session: Any,
+    nexx_api_url: str,
+    access_token: str,
+    body: dict[str, Any],
+    timeout: float = 15,
+    path: str = SEND_PATH,
 ) -> None:
-    """POST the notification to the Nexx API. Raises NotifyError on any failure."""
-    url = f"{nexx_api_url.rstrip('/')}{SEND_PATH}"
+    """POST to the Nexx API (default: a notification). Raises NotifyError on any failure."""
+    url = f"{nexx_api_url.rstrip('/')}{path}"
     try:
         async with session.post(
             url,
@@ -57,7 +62,7 @@ async def post_send(
         ) as resp:
             if resp.status >= 400:
                 detail = (await resp.text())[:200]
-                raise NotifyError(f"Nexx API refused the notification (HTTP {resp.status}): {detail}")
+                raise NotifyError(f"Nexx API refused the request (HTTP {resp.status}): {detail}")
     except aiohttp.ClientError as err:
         raise NotifyError(f"Could not reach the Nexx API: {err}") from err
     except asyncio.TimeoutError as err:

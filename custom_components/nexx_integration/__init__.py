@@ -62,6 +62,7 @@ from .core.voice_session import HGAVoiceSessionView
 from .native_intent import try_native_intent
 from .label_exposure import setup_label_exposure
 from .notify_action import setup_notify_action
+from .onboarding_actions import setup_onboarding
 from .floor_context import enrich_api_prompt
 from .prompt_compact import is_excluded_tool
 from .tool_schema import is_json_serializable, schema_to_openapi, tool_result_to_json
@@ -1163,6 +1164,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # nexx_integration.send_notification: push to the Nexx app (via Nexx API -> relay).
     setup_notify_action(hass, entry)
+
+    # Customer onboarding (card #55): invitations + /api/nexx/onboarding/*.
+    # Isolated: a failure here must never take chat/voice down.
+    try:
+        await setup_onboarding(hass, entry, _register_once)
+    except Exception:  # pragma: no cover - defensive
+        _LOGGER.exception("Customer onboarding could not be set up")
 
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

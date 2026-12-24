@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.nexxteq.app",
+      "sha256_cert_fingerprints": ["15:CF:37:DA:3E:9D:9C:E3:DC:E6:AE:74:46:53:A6:CA:33:30:29:98:9E:20:5E:07:3E:9F:B3:C3:B7:14:1F:45"]
+    }
+  }
+]
