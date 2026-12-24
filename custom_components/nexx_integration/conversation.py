@@ -25,6 +25,7 @@ from .prompt_compact import is_excluded_tool
 from .native_intent import try_native_intent
 from .core.chat_history import asks_follow_up, history_messages
 from .core.identity import identity_for_conversation
+from .core.runtime import LLM_API_RELEASE_DELAY_SECONDS
 from .core.speaker import extra_prompt
 
 if TYPE_CHECKING:
@@ -235,7 +236,12 @@ class HGAConversationEntity(
             )
 
         finally:
-            # Unregister the LLM API after conversation completes
+            # Release the LLM API a little after the reply: the add-on may
+            # still run late tool calls for this turn (card #74).
             if llm_api:
-                runtime_data.unregister_llm_api(conversation_id)
-                _LOGGER.debug("Unregistered LLM API for conversation %s", conversation_id)
+                self.hass.loop.call_later(
+                    LLM_API_RELEASE_DELAY_SECONDS,
+                    runtime_data.release_llm_api,
+                    conversation_id,
+                    llm_api,
+                )

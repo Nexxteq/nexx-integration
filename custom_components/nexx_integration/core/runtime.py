@@ -22,6 +22,12 @@ _LOGGER = logging.getLogger(__name__)
 # unregister — text paths clean up in their finally blocks).
 LLM_API_TTL_SECONDS = 30 * 60
 
+# Text turns keep their llm_api this long after the reply (card #74): the add-on
+# may answer "Done." at once and finish the model's second call in the
+# background (SKIP_SECOND_CALL, capped at 30 s there); tools that call asks for
+# come back through the tool callback and need the registration.
+LLM_API_RELEASE_DELAY_SECONDS = 60
+
 
 @dataclass
 class HGAData:
@@ -55,6 +61,15 @@ class HGAData:
         """Unregister an LLM API after conversation completes."""
         self._llm_apis.pop(conversation_id, None)
         self._llm_api_registered_at.pop(conversation_id, None)
+
+    def release_llm_api(self, conversation_id: str, llm_api: llm.APIInstance) -> None:
+        """Unregister a turn's llm_api, unless a newer turn registered another one.
+
+        Follow-up turns reuse the conversation id, so a delayed release of an
+        older turn must leave the newer turn's registration alone.
+        """
+        if self._llm_apis.get(conversation_id) is llm_api:
+            self.unregister_llm_api(conversation_id)
 
     def get_llm_api(self, conversation_id: str) -> llm.APIInstance | None:
         """Get the LLM API for a conversation."""
