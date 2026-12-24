@@ -32,5 +32,7 @@ Integration → add-on → app on the box; full proof list from the card; legacy
 status: not started
 
 ## Progress log
-- 2026-12-24 chunk 1 done: contract v1 + fixtures + `core/timer_contract.py` (24 tests), full
-  suite 292 passed / 3 skipped on Python 3.13. Waiting for the owner's review of the contract.
+- 2026-12-24 chunk 1 done: contract v1 + fixtures + `core/timer_contract.py` (41 tests), full
+  suite 309 passed / 3 skipped on Python 3.13 (CI's). Code review fixed (strict paused/active
+  fields, cancel args, legacy cancel route, `homeassistant.*` operations, paused entity fixture).
+  Waiting for the owner's review of the contract.

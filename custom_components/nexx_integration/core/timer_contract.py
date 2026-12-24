@@ -4,6 +4,7 @@ and the timer entities (docs/contracts/timer-contract.md). No HA imports.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 
 CONTRACT_VERSION = 1
@@ -55,6 +56,23 @@ def _valid_duration(value: Any) -> bool:
     )
 
 
+def _whole_seconds(value: Any) -> Any:
+    """LLM tool args often carry 90.0 for 90; keep whole floats as ints."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _is_iso(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def record_problems(record: dict[str, Any]) -> list[str]:
     """What is wrong with a stored timer record; empty when it is valid."""
     problems: list[str] = []
@@ -64,7 +82,7 @@ def record_problems(record: dict[str, Any]) -> list[str]:
     elif record.get("timer_entity_id") != timer_entity_id(timer_id):
         problems.append("timer_entity_id")
     name = record.get("name")
-    if not isinstance(name, str) or not 1 <= len(name) <= MAX_NAME_LENGTH:
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= MAX_NAME_LENGTH:
         problems.append("name")
     mode = record.get("mode")
     if mode not in MODES:
@@ -80,15 +98,23 @@ def record_problems(record: dict[str, Any]) -> list[str]:
         problems.append("end_action")
     if not _valid_duration(record.get("duration_seconds")):
         problems.append("duration_seconds")
-    if not isinstance(record.get("created_at"), str):
+    if not _is_iso(record.get("created_at")):
         problems.append("created_at")
     state = record.get("state")
+    finishes_at = record.get("finishes_at")
+    remaining = record.get("remaining_seconds")
     if state not in STATES:
         problems.append("state")
-    elif state == "active" and not isinstance(record.get("finishes_at"), str):
-        problems.append("finishes_at")
-    elif state == "paused" and not isinstance(record.get("remaining_seconds"), int):
-        problems.append("remaining_seconds")
+    elif state == "active":
+        if not _is_iso(finishes_at):
+            problems.append("finishes_at")
+        if remaining is not None:
+            problems.append("remaining_seconds")
+    else:  # paused
+        if finishes_at is not None:
+            problems.append("finishes_at")
+        if not _valid_duration(remaining):
+            problems.append("remaining_seconds")
     return problems
 
 
@@ -119,7 +145,7 @@ def normalise_create(args: dict[str, Any]) -> tuple[dict[str, Any] | None, str |
     mode = args.get("mode")
     action = args.get("action")
     entity_ids = args.get("entity_ids")
-    duration = args.get("duration_seconds")
+    duration = _whole_seconds(args.get("duration_seconds"))
     end = args.get("end_action")
     name = args.get("name")
     if (
@@ -131,6 +157,7 @@ def normalise_create(args: dict[str, Any]) -> tuple[dict[str, Any] | None, str |
         or (name is not None and not isinstance(name, str))
     ):
         return None, "invalid_args"
+    entity_ids = list(dict.fromkeys(entity_ids))
     if mode == "for_duration":
         start_action, end_action = action, end or OPPOSITE[action]
     else:
@@ -141,7 +168,7 @@ def normalise_create(args: dict[str, Any]) -> tuple[dict[str, Any] | None, str |
     return {
         "name": name,
         "mode": mode,
-        "entity_ids": list(entity_ids),
+        "entity_ids": entity_ids,
         "start_action": start_action,
         "end_action": end_action,
         "duration_seconds": duration,
@@ -157,9 +184,33 @@ def entity_attributes(record: dict[str, Any]) -> dict[str, Any]:
     return attrs
 
 
-def legacy_cancel_args(tool_name: str, tool_args: dict[str, Any]) -> dict[str, Any] | None:
-    """The old app's ``cancel_timed_action`` call as ``_timer_cancel`` args, or
-    None when it is another tool."""
-    if tool_name != "cancel_timed_action":
+def cancel_target(args: Any) -> tuple[str | None, str | None]:
+    """The timer id a ``_timer_cancel`` call names: exactly one of ``id`` or a
+    contract ``timer_entity_id``. Returns ``(id, None)`` or ``(None, "invalid_args")``."""
+    if not isinstance(args, dict):
+        return None, "invalid_args"
+    timer_id = args.get("id")
+    entity_id = args.get("timer_entity_id")
+    if (timer_id is None) == (entity_id is None):
+        return None, "invalid_args"
+    if timer_id is not None:
+        if isinstance(timer_id, str) and _ID_RE.match(timer_id):
+            return timer_id, None
+        return None, "invalid_args"
+    if is_timer_entity_id(entity_id):
+        return entity_id[len(ENTITY_PREFIX):], None
+    return None, "invalid_args"
+
+
+def legacy_cancel_args(tool_name: str, tool_args: Any) -> dict[str, Any] | None:
+    """The old app's ``cancel_timed_action`` call as ``_timer_cancel`` args.
+
+    None when it is another tool, or when it names an old pool helper
+    (``timer.hga_1..5``): that one goes to the legacy cancel path (cancel the
+    helper, delete its ``[HGA Timer`` automation)."""
+    if tool_name != "cancel_timed_action" or not isinstance(tool_args, dict):
         return None
-    return {"timer_entity_id": tool_args.get("timer_entity_id")}
+    entity_id = tool_args.get("timer_entity_id")
+    if not is_timer_entity_id(entity_id):
+        return None
+    return {"timer_entity_id": entity_id}

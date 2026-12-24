@@ -24,14 +24,19 @@ to parse.
 | `entity_ids` | list of 1–20 entity ids | Devices the timer acts on. |
 | `start_action` | `turn_on` \| `turn_off` \| `toggle` \| `null` | Run when the timer is created. Always `null` for `after_delay`. |
 | `end_action` | `turn_on` \| `turn_off` \| `toggle` | Run when the countdown ends. |
-| `duration_seconds` | int, 1–86400 | Length asked for at creation. |
+| `duration_seconds` | int, 1–86400 | Length asked for at creation (a whole float such as `90.0` is accepted on create). |
 | `created_at` | ISO-8601 UTC | Creation time. |
 | `state` | `active` \| `paused` | From the timer entity. |
 | `finishes_at` | ISO-8601 UTC \| `null` | End time while active; `null` while paused. |
 | `remaining_seconds` | int \| `null` | Seconds left while paused; `null` while active. |
 
 Defaults on create: `for_duration` without `end_action` → the opposite of `action`
-(`turn_on`↔`turn_off`, `toggle`→`toggle`). `name` missing → built by the integration.
+(`turn_on`↔`turn_off`, `toggle`→`toggle`). Duplicate `entity_ids` are dropped. `name` missing →
+a plain English name from the entity id ("Kitchen for 10 min"); the add-on should pass the
+name in the person's language.
+
+Operations run as `homeassistant.turn_on` / `turn_off` / `toggle` on the entity ids, so every
+domain those support works (covers open/close, switches, lights, fans, …).
 
 ## Add-on → integration (tool callback, privileged)
 
@@ -41,15 +46,15 @@ same `{success, data}` / `{success: false, error, code}` replies as every other 
 | `tool_name` | `tool_args` | `data` on success |
 |---|---|---|
 | `_timer_create` | `{mode, entity_ids, action, duration_seconds, end_action?, name?}` | `{timer: <record>, start_errors: [{entity_id, error}]}` |
-| `_timer_list` | `{}` | `{timers: [<record>, …]}` (oldest first) |
-| `_timer_cancel` | `{id}` or `{timer_entity_id}` | `{cancelled: <record>}` |
+| `_timer_list` | `{}` | `{timers: [<record>, …]}` (active and paused, oldest first) |
+| `_timer_cancel` | exactly one of `{id}` or `{timer_entity_id}` | `{cancelled: <record>}` |
 
 - `action` is the operation the person asked for: the `start_action` of a `for_duration` timer,
   the `end_action` of an `after_delay` one.
 - `_timer_create` runs the `start_action` itself. Devices that fail are listed in `start_errors`;
   the timer still runs.
 - Cancel never runs `end_action` (same as before).
-- Error `code`s: `invalid_args`, `limit_reached` (50 timers at once), `not_found`,
+- Error `code`s: `invalid_args`, `limit_reached` (50 timers at once, paused ones count), `not_found`,
   `timer_unavailable` (HA's timer component is not loaded).
 - **Old integration:** an unknown `_timer_*` name answers HTTP 500 "Tool execution failed". The
   add-on then uses its old automation-based timers (for one release, then that code is removed).
@@ -62,6 +67,8 @@ The app needs no new endpoint. It reads the timer entities it already gets over 
   `finishes_at`, `restore`, `editable: false`, `friendly_name` = `name`).
 - Extra attributes: `nexx_timer: 1` (contract version; marks the entity as a timed action),
   `mode`, `entity_ids`, `start_action`, `end_action`.
+- Paused: no `finishes_at`, `remaining` holds the time left. After a finish or cancel HA shows the
+  entity `idle` for a moment before it is removed: ignore `idle` `nexx_timer` entities.
 
 The app controls a timer with HA's own services on `timer.hga_<id>`:
 
@@ -74,7 +81,9 @@ The app controls a timer with HA's own services on `timer.hga_<id>`:
 
 **Old app:** it finds active `timer.hga*` entities and shows `friendly_name`, so countdowns keep
 working. Its cancel button posts `tool_name: cancel_timed_action, tool_args: {timer_entity_id}` to
-`tool_callback/flutter_cancel`; the integration treats that as `_timer_cancel`.
+`tool_callback/flutter_cancel`; the integration treats that as `_timer_cancel` for a
+`timer.hga_<8 hex>` entity, and as the legacy cancel (cancel the helper, delete its
+`[HGA Timer` automation) for an old pool helper `timer.hga_1…5`.
 
 ## Restart and missed timers
 

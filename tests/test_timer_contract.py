@@ -63,30 +63,49 @@ def test_create_errors(case):
     assert code == case["code"]
 
 
-def test_entity_attributes_match_fixture():
-    expected = FIXTURES["entity_states"][0]["attributes"]
-    attrs = tc.entity_attributes(FIXTURES["records"][0])
-    for key, value in attrs.items():
-        assert expected[key] == value, key
+@pytest.mark.parametrize("index", [0, 1])
+def test_entity_attributes_match_fixture(index):
+    record = FIXTURES["records"][index]
+    expected = FIXTURES["entity_states"][index]
+    assert expected["entity_id"] == record["timer_entity_id"]
+    assert expected["state"] == record["state"]
+    attrs = tc.entity_attributes(record)
+    contract_keys = {"nexx_timer", *tc.ATTRIBUTE_KEYS}
+    assert set(attrs) == contract_keys
+    assert {k: expected["attributes"][k] for k in contract_keys} == attrs
+    assert expected["attributes"]["friendly_name"] == record["name"]
     assert attrs["nexx_timer"] == tc.CONTRACT_VERSION
 
 
-def test_legacy_cancel_maps_to_timer_cancel():
+@pytest.mark.parametrize("case", FIXTURES["invalid_paused_records"], ids=lambda c: c["why"])
+def test_invalid_paused_records_are_rejected(case):
+    record = copy.deepcopy(FIXTURES["records"][1]) | case["patch"]
+    assert tc.record_problems(record) != []
+
+
+@pytest.mark.parametrize("case", FIXTURES["cancel_requests"], ids=lambda c: c["why"])
+def test_cancel_requests(case):
+    timer_id, code = tc.cancel_target(case["args"])
+    if "code" in case:
+        assert (timer_id, code) == (None, case["code"])
+    else:
+        assert (timer_id, code) == (case["expect"]["id"], None)
+
+
+def test_legacy_cancel_routes():
     legacy = FIXTURES["legacy_cancel"]
+    assert legacy["route"] == "contract"
     assert tc.legacy_cancel_args(legacy["tool_name"], legacy["tool_args"]) == (
         legacy["same_as"]["tool_args"]
     )
+    pool = legacy["pool_helper"]
+    assert pool["route"] == "legacy"
+    assert tc.legacy_cancel_args(pool["tool_name"], pool["tool_args"]) is None
     assert tc.legacy_cancel_args("other_tool", legacy["tool_args"]) is None
+    assert tc.legacy_cancel_args("cancel_timed_action", None) is None
 
 
 def test_timer_entity_id_for_id():
     assert tc.timer_entity_id("3f9a1c07") == "timer.hga_3f9a1c07"
     assert tc.is_timer_entity_id("timer.hga_3f9a1c07")
     assert not tc.is_timer_entity_id("timer.hga_1")
-
-
-def test_default_name_is_generic():
-    plan, _ = tc.normalise_create(FIXTURES["create_requests"][1]["args"])
-    assert plan["name"] == "2 devices in 2 min"
-    plan, _ = tc.normalise_create(FIXTURES["create_requests"][0]["args"])
-    assert plan["name"] == "Kitchen for 10 min"

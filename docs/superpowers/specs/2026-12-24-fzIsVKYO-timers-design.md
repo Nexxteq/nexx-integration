@@ -20,8 +20,9 @@ HA 2026.12.2 (`homeassistant/components/timer/__init__.py`) keeps its storage co
 Options looked at:
 
 1. **Add our own `Timer` entities to HA's timer component** (`hass.data[DATA_TIMER].component`,
-   `Timer.from_yaml({id, name, duration, restore: True})`, a subclass adding the contract
-   attributes). Real `timer.*` entities: HA's services, events, restore and the app's websocket
+   `Timer.from_yaml({id: "hga_<id>", name, duration, restore: True})` — `from_yaml` makes the
+   entity id `timer.<config id>`, so the config id carries the `hga_` prefix — and a subclass
+   that merges the contract attributes into `extra_state_attributes`). Real `timer.*` entities: HA's services, events, restore and the app's websocket
    work unchanged. The integration adds them in its own set-up, after its listeners, so a timer
    that ended during a restart can't fire before anyone listens. **Chosen.**
 2. Create storage helpers through HA's `timer/create` websocket handler from inside HA. Needs a
@@ -46,7 +47,10 @@ Manifest: `"dependencies"` gains `"timer"`.
   list, cancel; listeners for `timer.finished` (run the end action, apply the 30-min late rule,
   remove), `timer.cancelled` (remove), `timer.paused` / `timer.restarted` / `timer.changed`
   (update the record).
-- Tool callback: `_timer_create`, `_timer_list`, `_timer_cancel`, and `cancel_timed_action` → cancel.
+- Tool callback: `_timer_create`, `_timer_list`, `_timer_cancel`, and `cancel_timed_action` → cancel
+  (contract entity) or legacy cancel (pool helper `timer.hga_1..5` + its automation).
+- Device operations run as `homeassistant.turn_on/turn_off/toggle` (covers included; today's
+  `<domain>.<action>` has no `cover.turn_off`).
 - Legacy: fix the orphan prefix (`[HGA Timer`), paused is not an orphan, run the cleanup once at
   start-up. Keep the `hga_automation_cleanup` listener and `/api/hga/timer_cleanup` for one release.
 
