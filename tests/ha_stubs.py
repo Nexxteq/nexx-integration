@@ -33,7 +33,7 @@ _STUBS: dict[str, dict] = {
     "homeassistant.const": {
         "ATTR_FRIENDLY_NAME": "friendly_name",
         "SERVICE_RELOAD": "reload",
-        "Platform": types.SimpleNamespace(CONVERSATION="conversation"),
+        "Platform": types.SimpleNamespace(CONVERSATION="conversation", MEDIA_PLAYER="media_player"),
     },
     "homeassistant.core": {"HomeAssistant": type("HomeAssistant", (), {}),
                            "CoreState": type("CoreState", (), {"running": "RUNNING"}),
@@ -123,6 +123,7 @@ def load_root_package():
         "notify_action": {"setup_notify_action": None},
         "onboarding_actions": {"setup_onboarding": None},
         "floor_context": {"enrich_api_prompt": None},
+        "broadcast": {"async_ensure_broadcast_label": None, "broadcast_targets": None, "broadcast_play": None},
         "tool_schema": {"is_json_serializable": None, "schema_to_openapi": None, "tool_result_to_json": None},
     }
     for sub, attrs in stand_ins.items():

@@ -39,6 +39,10 @@ nexxteq-integration/
 ├── prompt_compact.py        # One-line-per-device list, drops HA's timer disclaimer + GetDateTime/HassCancelAllTimers (add-on >= 2.8.7 parses it)
 ├── floor_plan.py            # Pure floor-map rendering (no HA imports)
 ├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
+├── broadcast.py             # Broadcast label (created at start-up), `_broadcast_targets` primitive, api_prompt line (card #87)
+├── broadcast_plan.py        # Pure broadcast-target planning (no HA imports)
+├── panel.py                 # Nexx Panel WebSocket commands (register/subscribe/ack/unregister) + PanelHub store (card #87)
+├── media_player.py          # One media_player per registered Nexx Panel; play_media -> announce event to the panel
 ├── notify_action.py         # registers nexx_integration.send_notification
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
 ├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
@@ -131,6 +135,11 @@ HA Primitives (thin operations, no business logic):
   - _query_history           → recorder significant states query (raw data)
   - _get_camera_image        → camera.async_get_image → base64
   - _notify_scene_change     → updates sensor.nexx_scenes_updated (legacy)
+  - _broadcast_targets       → entities labelled `nexxteq-broadcast` (media_player / assist_satellite:
+                               entity_id, name, area, domain, state; entity or device label; one per Voice PE)
+                               + preferred pipeline tts_engine/language/voice
+  - _broadcast_play          → {message, entity_ids}: re-checks the label, announce (satellite) / play_media of a TTS
+                               media-source id (media player); 1 s to fail fast, then plays in the background
   - _timer_create / _timer_list / _timer_cancel → TimerManager (timer contract v1)
   - cancel_timed_action (old app, tool_callback/flutter_cancel) → _timer_cancel for timer.hga_<hex>,
     legacy cancel (timer.cancel + delete its [HGA Timer… automation) for timer.hga_1..5
@@ -302,6 +311,9 @@ Stored in HA config entry (data + options):
 - Tool callback endpoint (`/api/hga/tool_callback`) has `requires_auth = False` but checks `_is_privileged` manually (admin / Supervisor)
 - Automation validation uses HA internal API `_async_validate_config_item` (prefixed underscore = private API, may break on HA updates)
 - All business logic tools (timers, automations, history) are orchestrated in the add-on; the integration only provides raw HA primitives
+- HA's own `assist_satellite__broadcast` tool is not passed to the add-on (`prompt_compact.EXCLUDED_TOOLS`): it ignores the broadcast label.
+- The TOOL CALLBACK log line redacts spoken message text (`_redact_tool_args`).
+- Nexx Panel contract v1: `docs/contracts/panel-contract.md`, fixtures `tests/fixtures/panel-contract.fixtures.json` (copied verbatim into the panel app's tests). Rules in `core/panel_registry.py` (pure).
 - Standard callback response format: `{"success": true, "data": {...}}` or `{"success": false, "error": "..."}`
 
 ## Releasing
