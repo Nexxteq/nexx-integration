@@ -80,6 +80,22 @@ def test_prompt_line():
     assert "Voice Hub (Living Room)" in line and "Den TV" in line and "(None)" not in line
 
 
+def test_device_label_counts_and_one_play_per_voice_pe():
+    bp = _load()
+    got = bp.plan_targets(
+        L,
+        [
+            _ent("assist_satellite.pe", labels=(), device_id="pe"),
+            _ent("media_player.pe", labels=(), device_id="pe"),  # same box: skipped
+            _ent("media_player.sonos", labels=(), device_id="sonos"),
+            _ent("media_player.tv", labels=(), device_id="tv"),  # device not labelled
+        ],
+        device_areas={}, area_names={}, friendly_names={},
+        labelled_devices={"pe", "sonos"},
+    )
+    assert [t["entity_id"] for t in got] == ["assist_satellite.pe", "media_player.sonos"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -37,7 +37,8 @@ class FakeLabels:
         return label
 
 
-def _load(labels, entities=(), devices=None, areas=(), states=None, pipeline=None):
+def _load(labels, entities=(), devices=None, areas=(), states=None, pipeline=None,
+          labelled_devices=(), tts_fail=False):
     """Load broadcast.py with fake HA modules around it."""
     for name in [n for n in sys.modules if n.startswith(PKG)]:
         del sys.modules[name]
@@ -50,12 +51,15 @@ def _load(labels, entities=(), devices=None, areas=(), states=None, pipeline=Non
         "homeassistant.helpers.entity_registry": {
             "async_get": lambda h: "ER",
             "async_entries_for_label": lambda reg, lid: [e for e in entities if lid in e.labels],
+            "async_entries_for_device": lambda reg, did: [e for e in entities if e.device_id == did],
         },
         "homeassistant.helpers.device_registry": {
-            "async_get": lambda h: NS(async_get=lambda d: (devices or {}).get(d))},
+            "async_get": lambda h: NS(async_get=lambda d: (devices or {}).get(d)),
+            "async_entries_for_label": lambda reg, lid: [NS(id=d) for d in labelled_devices]},
         "homeassistant.helpers.area_registry": {
             "async_get": lambda h: NS(async_list_areas=lambda: list(areas))},
         "homeassistant.components": {},
+        "homeassistant.components.tts": {"generate_media_source_id": _media_id(tts_fail)},
         "homeassistant.components.assist_pipeline": {
             "async_get_pipeline": (lambda h: pipeline) if pipeline else _no_pipeline},
     }
@@ -95,9 +99,28 @@ def _load(labels, entities=(), devices=None, areas=(), states=None, pipeline=Non
             swap(False)
 
     st = states or {}
-    hass = NS(states=NS(get=lambda eid: st.get(eid)))
+    calls = []
+
+    async def async_call(domain, service, data, blocking=False):
+        calls.append((domain, service, data))
+        if data.get("entity_id") in FAIL_PLAY:
+            raise RuntimeError("satellite busy")
+        if data.get("entity_id") in SLOW_PLAY:
+            await asyncio.sleep(30)
+
+    hass = NS(states=NS(get=lambda eid: st.get(eid)), calls=calls,
+              services=NS(async_call=async_call),
+              async_create_task=lambda coro, name=None: asyncio.get_running_loop().create_task(coro))
     mod.run = run
     return mod, hass
+
+
+def _media_id(fail):
+    def gen(hass, message, engine=None, language=None, options=None):
+        if fail or not engine:
+            raise ValueError("Invalid TTS provider selected")
+        return f"media-source://tts/{engine}?message={message}&language={language}&options={options}"
+    return gen
 
 
 def _no_pipeline(hass):
@@ -105,6 +128,8 @@ def _no_pipeline(hass):
 
 
 LABEL = NS(label_id="nexxteq_broadcast", name="nexxteq-broadcast")
+FAIL_PLAY = {"assist_satellite.busy"}
+SLOW_PLAY = {"assist_satellite.voice_hub"}
 
 
 def _ent(eid, labels=("nexxteq_broadcast",), area_id=None, device_id=None):
@@ -175,6 +200,72 @@ def test_missing_state_is_unavailable():
     mod, hass = _load(FakeLabels({"nexxteq_broadcast": LABEL}), entities=[_ent("media_player.gone")])
     dev = mod.run(mod.broadcast_targets, hass, {})["data"]["devices"][0]
     assert dev["state"] == "unavailable" and dev["name"] == "gone"
+
+
+def _house(**kw):
+    entities = [
+        _ent("media_player.kitchen_display"),
+        _ent("assist_satellite.voice_hub"),
+        _ent("assist_satellite.busy"),
+        _ent("media_player.office", labels=()),
+    ]
+    states = {
+        "media_player.kitchen_display": NS(state="idle", attributes={"supported_features": 1048576 | 512}),
+        "assist_satellite.voice_hub": NS(state="idle", attributes={}),
+        "assist_satellite.busy": NS(state="idle", attributes={}),
+        "media_player.office": NS(state="idle", attributes={}),
+    }
+    return _load(FakeLabels({"nexxteq_broadcast": LABEL}), entities=entities, states=states,
+                 pipeline=kw.pop("pipeline", NS(tts_engine="tts.piper", tts_language="en", tts_voice="amy")),
+                 **kw)
+
+
+def test_play_speaks_on_labelled_and_refuses_others():
+    mod, hass = _house()
+    mod.PLAY_ERROR_WAIT_S = 0.05
+    got = mod.run(mod.broadcast_play, hass, {
+        "message": "Dinner is ready",
+        "entity_ids": ["media_player.kitchen_display", "assist_satellite.voice_hub",
+                       "assist_satellite.busy", "media_player.office"],
+    })
+    data = got["data"]
+    # slow announce still counts as started (it plays in the background)
+    assert data["started"] == ["media_player.kitchen_display", "assist_satellite.voice_hub"]
+    assert {f["entity_id"]: f["error"] for f in data["failed"]} == {
+        "media_player.office": "not a broadcast device", "assist_satellite.busy": "satellite busy"}
+    played = {c[2]["entity_id"]: c for c in hass.calls}
+    assert "media_player.office" not in played
+    assert played["assist_satellite.voice_hub"][:2] == ("assist_satellite", "announce")
+    assert played["assist_satellite.voice_hub"][2]["message"] == "Dinner is ready"
+    dom, svc, mp = played["media_player.kitchen_display"]
+    assert (dom, svc) == ("media_player", "play_media")
+    assert mp["announce"] is True and mp["media_content_type"] == "music"
+    assert mp["media_content_id"].startswith("media-source://tts/tts.piper?message=Dinner is ready")
+    assert "language=en" in mp["media_content_id"] and "'voice': 'amy'" in mp["media_content_id"]
+
+
+def test_play_without_engine_fails_media_players_only():
+    mod, hass = _house(pipeline=None)
+    mod.PLAY_ERROR_WAIT_S = 0.05
+    data = mod.run(mod.broadcast_play, hass, {
+        "message": "Hi", "entity_ids": ["media_player.kitchen_display", "assist_satellite.voice_hub"]})["data"]
+    assert data["started"] == ["assist_satellite.voice_hub"]
+    assert data["failed"][0]["entity_id"] == "media_player.kitchen_display"
+
+
+def test_play_needs_message_and_targets():
+    mod, hass = _house()
+    assert mod.run(mod.broadcast_play, hass, {"message": " ", "entity_ids": ["a.b"]})["success"] is False
+    assert mod.run(mod.broadcast_play, hass, {"message": "x", "entity_ids": []})["success"] is False
+
+
+def test_device_label_is_enough():
+    entities = [_ent("assist_satellite.pe", labels=(), device_id="pe"),
+                _ent("media_player.pe", labels=(), device_id="pe")]
+    mod, hass = _load(FakeLabels({"nexxteq_broadcast": LABEL}), entities=entities,
+                      labelled_devices=["pe"])
+    devs = mod.run(mod.broadcast_targets, hass, {})["data"]["devices"]
+    assert [d["entity_id"] for d in devs] == ["assist_satellite.pe"]
 
 
 if __name__ == "__main__":

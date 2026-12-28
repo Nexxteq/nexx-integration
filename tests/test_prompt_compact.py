@@ -89,6 +89,8 @@ def test_excluded_tools():
     assert pc.is_excluded_tool("llm__GetDateTime")
     assert pc.is_excluded_tool("intent__HassCancelAllTimers")
     assert pc.is_excluded_tool("HassCancelAllTimers")
+    # HA's own broadcast ignores the nexxteq-broadcast label (card #87)
+    assert pc.is_excluded_tool("assist_satellite__broadcast")
     for kept in ("intent__HassTurnOn", "assist_satellite__HassBroadcast",
                  "homeassistant__GetLiveContext", "intent__HassStopMoving"):
         assert not pc.is_excluded_tool(kept), kept

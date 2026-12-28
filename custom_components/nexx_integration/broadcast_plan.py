@@ -18,17 +18,32 @@ def plan_targets(
     device_areas: Mapping[str, str | None],
     area_names: Mapping[str, str],
     friendly_names: Mapping[str, str],
+    labelled_devices: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Labelled sound entities as [{entity_id, name, area, domain}], sorted by entity_id.
 
     entities: entity-registry entries (entity_id, labels, area_id, device_id, name, original_name).
+    An entity counts when it carries the label itself or its device does
+    (labelled_devices). One device with both a satellite and a media player
+    (a Voice PE) is used once, through its satellite.
     device_areas: device_id -> area_id. area_names: area_id -> name.
     friendly_names: entity_id -> current state's friendly_name.
     """
-    out: list[dict[str, Any]] = []
+    picked: list[Any] = []
     for ent in entities:
+        domain = ent.entity_id.partition(".")[0]
+        if domain not in SOUND_DOMAINS:
+            continue
+        if label_id in (ent.labels or ()) or (ent.device_id and ent.device_id in labelled_devices):
+            picked.append(ent)
+    satellite_devices = {
+        e.device_id for e in picked
+        if e.device_id and e.entity_id.startswith("assist_satellite.")
+    }
+    out: list[dict[str, Any]] = []
+    for ent in picked:
         domain, _, object_id = ent.entity_id.partition(".")
-        if domain not in SOUND_DOMAINS or label_id not in (ent.labels or ()):
+        if domain == "media_player" and ent.device_id in satellite_devices:
             continue
         area_id = ent.area_id or (device_areas.get(ent.device_id) if ent.device_id else None)
         name = (

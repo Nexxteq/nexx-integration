@@ -64,7 +64,7 @@ from .label_exposure import setup_label_exposure
 from .notify_action import setup_notify_action
 from .onboarding_actions import setup_onboarding
 from .floor_context import enrich_api_prompt
-from .broadcast import async_ensure_broadcast_label, broadcast_targets
+from .broadcast import async_ensure_broadcast_label, broadcast_play, broadcast_targets
 from .prompt_compact import is_excluded_tool
 from .tool_schema import is_json_serializable, schema_to_openapi, tool_result_to_json
 
@@ -80,6 +80,27 @@ TIMER_PRIMITIVES = {
     "_timer_list": "async_list",
     "_timer_cancel": "async_cancel",
 }
+
+
+_SPOKEN_SERVICES = {("tts", "speak"), ("assist_satellite", "announce"),
+                    ("notify", "send_message")}
+
+
+def _redact_tool_args(tool_name: str, tool_args: Any) -> Any:
+    """tool_args for the log, without spoken message text (card #87, GDPR)."""
+    if not isinstance(tool_args, dict):
+        return tool_args
+    if tool_name == "_broadcast_play" and "message" in tool_args:
+        return {**tool_args, "message": "<redacted>"}
+    data = tool_args.get("service_data")
+    if (
+        tool_name == "_call_service"
+        and isinstance(data, dict)
+        and "message" in data
+        and (tool_args.get("domain"), tool_args.get("service")) in _SPOKEN_SERVICES
+    ):
+        return {**tool_args, "service_data": {**data, "message": "<redacted>"}}
+    return tool_args
 
 
 def _is_privileged(request: web.Request) -> bool:
@@ -422,7 +443,7 @@ class HGAToolCallbackView(HomeAssistantView):
                 "  tool_args: %s",
                 conversation_id,
                 tool_name,
-                tool_args,
+                _redact_tool_args(tool_name, tool_args),
             )
 
             # Primitive dispatch — runs BEFORE the HA native tool execution.
@@ -438,6 +459,7 @@ class HGAToolCallbackView(HomeAssistantView):
                 "_query_history": query_history,
                 "_get_camera_image": get_camera_image,
                 "_broadcast_targets": broadcast_targets,
+                "_broadcast_play": broadcast_play,
             }
 
             timer_reply = await _timer_tool(self._hass, tool_name, tool_args)

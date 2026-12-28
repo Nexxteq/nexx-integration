@@ -9,6 +9,7 @@ Pure planning lives in broadcast_plan.py.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -61,8 +62,13 @@ def collect_broadcast_targets(hass: HomeAssistant) -> list[dict[str, Any]]:
     if label_id is None:
         return []
     ent_reg = er.async_get(hass)
-    entities = er.async_entries_for_label(ent_reg, label_id)
     dev_reg = dr.async_get(hass)
+    labelled_devices = {d.id for d in dr.async_entries_for_label(dev_reg, label_id)}
+    entities = {e.entity_id: e for e in er.async_entries_for_label(ent_reg, label_id)}
+    for device_id in labelled_devices:
+        for e in er.async_entries_for_device(ent_reg, device_id):
+            entities.setdefault(e.entity_id, e)
+    entities = list(entities.values())
     device_areas = {
         e.device_id: getattr(dev_reg.async_get(e.device_id), "area_id", None)
         for e in entities
@@ -77,7 +83,9 @@ def collect_broadcast_targets(hass: HomeAssistant) -> list[dict[str, Any]]:
             states[e.entity_id] = st.state
             if name := st.attributes.get(ATTR_FRIENDLY_NAME):
                 friendly[e.entity_id] = name
-    targets = plan_targets(label_id, entities, device_areas, area_names, friendly)
+    targets = plan_targets(
+        label_id, entities, device_areas, area_names, friendly, labelled_devices
+    )
     for t in targets:
         t["state"] = states.get(t["entity_id"], "unavailable")
     return targets
@@ -116,3 +124,80 @@ def broadcast_prompt_line(hass: HomeAssistant) -> str:
     except Exception as err:  # noqa: BLE001 - never break the turn
         _LOGGER.warning("Broadcast prompt line failed: %s", err)
         return ""
+
+
+# How long to wait for a play call to fail fast (busy satellite, bad engine)
+# before letting it play in the background. Same idea as HA's BroadcastTool:
+# an announce blocks until it has been spoken, which can outlast the add-on's
+# callback timeout.
+PLAY_ERROR_WAIT_S = 1.0
+_MEDIA_ANNOUNCE = 1048576  # MediaPlayerEntityFeature.MEDIA_ANNOUNCE
+
+
+def _play_call(hass: HomeAssistant, device: dict[str, Any], message: str, voice: dict[str, Any]):
+    """(domain, service, data) to speak `message` on one device."""
+    entity_id = device["entity_id"]
+    if device["domain"] == "assist_satellite":
+        return "assist_satellite", "announce", {"entity_id": entity_id, "message": message}
+    from homeassistant.components.tts import generate_media_source_id
+
+    options = {"voice": voice["tts_voice"]} if voice.get("tts_voice") else None
+    # Works for tts.* entities and legacy engine ids alike (unlike tts.speak).
+    media_id = generate_media_source_id(
+        hass, message, voice.get("tts_engine"), voice.get("tts_language"), options
+    )
+    data: dict[str, Any] = {
+        "entity_id": entity_id,
+        "media_content_id": media_id,
+        "media_content_type": "music",
+    }
+    state = hass.states.get(entity_id)
+    if state is not None and int(state.attributes.get("supported_features") or 0) & _MEDIA_ANNOUNCE:
+        data["announce"] = True
+    return "media_player", "play_media", data
+
+
+async def broadcast_play(
+    hass: HomeAssistant, args: dict[str, Any], ha_token: str | None = None
+) -> dict[str, Any]:
+    """Primitive `_broadcast_play` {message, entity_ids}: speak on labelled devices.
+
+    The label is checked again here: an entity id that is not a broadcast
+    target is refused, whatever the caller sent. Calls start together; each
+    gets PLAY_ERROR_WAIT_S to fail, then keeps playing in the background.
+    Returns {"started": [...], "failed": [{"entity_id", "error"}]}.
+    """
+    message = str(args.get("message") or "").strip()
+    wanted = [str(e) for e in args.get("entity_ids") or []]
+    if not message or not wanted:
+        return {"success": False, "error": "message and entity_ids are required"}
+    targets = {t["entity_id"]: t for t in collect_broadcast_targets(hass)}
+    voice = house_voice(hass)
+    failed: list[dict[str, str]] = []
+    tasks: dict[str, asyncio.Task] = {}
+    for entity_id in dict.fromkeys(wanted):
+        device = targets.get(entity_id)
+        if device is None:
+            failed.append({"entity_id": entity_id, "error": "not a broadcast device"})
+            continue
+        try:
+            domain, service, data = _play_call(hass, device, message, voice)
+        except Exception as err:  # noqa: BLE001 - e.g. no TTS engine
+            failed.append({"entity_id": entity_id, "error": str(err) or type(err).__name__})
+            continue
+        tasks[entity_id] = hass.async_create_task(
+            hass.services.async_call(domain, service, data, blocking=True),
+            f"nexx_broadcast_{entity_id}",
+        )
+    if tasks:
+        await asyncio.wait(set(tasks.values()), timeout=PLAY_ERROR_WAIT_S)
+    started: list[str] = []
+    for entity_id, task in tasks.items():
+        if task.done() and task.exception() is not None:
+            err = task.exception()
+            failed.append({"entity_id": entity_id, "error": str(err) or type(err).__name__})
+        else:
+            started.append(entity_id)
+    # No message text in logs (GDPR).
+    _LOGGER.info("Broadcast: started=%s failed=%d", started, len(failed))
+    return {"success": True, "data": {"started": started, "failed": failed}}

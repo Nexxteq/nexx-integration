@@ -35,7 +35,10 @@ TIMER_DISCLAIMER = "This device is not able to start timers."
 
 # Matched on the part after HA's "<integration>__" prefix, so a prefix change
 # in HA does not bring them back.
-EXCLUDED_TOOLS = frozenset({"GetDateTime", "HassCancelAllTimers"})
+# "broadcast" = HA's assist_satellite__broadcast: it plays on every satellite,
+# unlabelled ones too; the add-on's broadcast_message (label allow-list,
+# card #87) replaces it.
+EXCLUDED_TOOLS = frozenset({"GetDateTime", "HassCancelAllTimers", "broadcast"})
 
 _KEYS = {"names", "domain", "areas"}
 
