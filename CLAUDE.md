@@ -41,6 +41,8 @@ nexxteq-integration/
 ├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
 ├── broadcast.py             # Broadcast label (created at start-up), `_broadcast_targets` primitive, api_prompt line (card #87)
 ├── broadcast_plan.py        # Pure broadcast-target planning (no HA imports)
+├── panel.py                 # Nexx Panel WebSocket commands (register/subscribe/ack/unregister) + PanelHub store (card #87)
+├── media_player.py          # One media_player per registered Nexx Panel; play_media -> announce event to the panel
 ├── notify_action.py         # registers nexx_integration.send_notification
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
 ├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
@@ -311,6 +313,7 @@ Stored in HA config entry (data + options):
 - All business logic tools (timers, automations, history) are orchestrated in the add-on; the integration only provides raw HA primitives
 - HA's own `assist_satellite__broadcast` tool is not passed to the add-on (`prompt_compact.EXCLUDED_TOOLS`): it ignores the broadcast label.
 - The TOOL CALLBACK log line redacts spoken message text (`_redact_tool_args`).
+- Nexx Panel contract v1: `docs/contracts/panel-contract.md`, fixtures `tests/fixtures/panel-contract.fixtures.json` (copied verbatim into the panel app's tests). Rules in `core/panel_registry.py` (pure).
 - Standard callback response format: `{"success": true, "data": {...}}` or `{"success": false, "error": "..."}`
 
 ## Releasing

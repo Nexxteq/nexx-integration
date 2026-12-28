@@ -33,7 +33,7 @@ _STUBS: dict[str, dict] = {
     "homeassistant.const": {
         "ATTR_FRIENDLY_NAME": "friendly_name",
         "SERVICE_RELOAD": "reload",
-        "Platform": types.SimpleNamespace(CONVERSATION="conversation"),
+        "Platform": types.SimpleNamespace(CONVERSATION="conversation", MEDIA_PLAYER="media_player"),
     },
     "homeassistant.core": {"HomeAssistant": type("HomeAssistant", (), {}),
                            "CoreState": type("CoreState", (), {"running": "RUNNING"}),

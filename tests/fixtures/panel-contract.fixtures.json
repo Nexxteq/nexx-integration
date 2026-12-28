@@ -1,0 +1,12 @@
+{
+  "contract": "panel",
+  "version": 1,
+  "register": {"type": "nexx_integration/panel/register", "panel_id": "a1b2c3d4e5f60718", "name": "Kitchen", "area_id": "kitchen"},
+  "register_result": {"panel_id": "a1b2c3d4e5f60718", "entity_id": null},
+  "register_result_again": {"panel_id": "a1b2c3d4e5f60718", "entity_id": "media_player.nexx_panel_kitchen"},
+  "subscribe": {"type": "nexx_integration/panel/subscribe", "panel_id": "a1b2c3d4e5f60718"},
+  "announce_event": {"type": "announce", "id": "7f3e2a10", "url": "/api/tts_proxy/abc123.mp3", "message": "Dinner is ready", "announce": true},
+  "ack": {"type": "nexx_integration/panel/ack", "panel_id": "a1b2c3d4e5f60718", "announce_id": "7f3e2a10"},
+  "unregister": {"type": "nexx_integration/panel/unregister", "panel_id": "a1b2c3d4e5f60718"},
+  "errors": ["invalid_panel_id", "invalid_name", "not_owner", "too_many_panels", "not_registered"]
+}

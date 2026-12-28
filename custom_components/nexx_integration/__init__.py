@@ -73,7 +73,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.CONVERSATION]
+PLATFORMS: list[Platform] = [Platform.CONVERSATION, Platform.MEDIA_PLAYER]
 
 TIMER_PRIMITIVES = {
     "_timer_create": "async_create",
