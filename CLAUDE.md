@@ -39,6 +39,8 @@ nexxteq-integration/
 ├── prompt_compact.py        # One-line-per-device list, drops HA's timer disclaimer + GetDateTime/HassCancelAllTimers (add-on >= 2.8.7 parses it)
 ├── floor_plan.py            # Pure floor-map rendering (no HA imports)
 ├── label_exposure.py        # Mirrors HA "conversation" exposure to the EXPOSE_LABEL label
+├── broadcast.py             # Broadcast label (created at start-up), `_broadcast_targets` primitive, api_prompt line (card #87)
+├── broadcast_plan.py        # Pure broadcast-target planning (no HA imports)
 ├── notify_action.py         # registers nexx_integration.send_notification
 ├── exposure_plan.py         # Pure exposure-reconcile planning (no HA imports)
 ├── tool_schema.py           # Schema -> OpenAPI conversion + JSON-safety guard for /api/hga/tools
@@ -131,6 +133,8 @@ HA Primitives (thin operations, no business logic):
   - _query_history           → recorder significant states query (raw data)
   - _get_camera_image        → camera.async_get_image → base64
   - _notify_scene_change     → updates sensor.nexx_scenes_updated (legacy)
+  - _broadcast_targets       → entities labelled `nexxteq-broadcast` (media_player / assist_satellite:
+                               entity_id, name, area, domain, state) + preferred pipeline tts_engine/language/voice
   - _timer_create / _timer_list / _timer_cancel → TimerManager (timer contract v1)
   - cancel_timed_action (old app, tool_callback/flutter_cancel) → _timer_cancel for timer.hga_<hex>,
     legacy cancel (timer.cancel + delete its [HGA Timer… automation) for timer.hga_1..5

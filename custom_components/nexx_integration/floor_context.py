@@ -11,6 +11,7 @@ import logging
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar, floor_registry as fr
 
+from .broadcast import broadcast_prompt_line
 from .floor_plan import format_floor_map
 from .prompt_compact import compact_api_prompt
 
@@ -60,11 +61,8 @@ def build_floor_map_block(hass: HomeAssistant) -> str:
 
 
 def enrich_api_prompt(hass: HomeAssistant, base_prompt: str) -> str:
-    """Return base_prompt made compact (prompt_compact.py), with the floor map appended."""
+    """Return base_prompt made compact (prompt_compact.py), with the floor map
+    and the broadcast-devices line (card #87) appended."""
     base_prompt = compact_api_prompt(base_prompt)
-    block = build_floor_map_block(hass)
-    if not block:
-        return base_prompt
-    if not base_prompt:
-        return block
-    return f"{base_prompt}\n\n{block}"
+    blocks = [b for b in (base_prompt, build_floor_map_block(hass), broadcast_prompt_line(hass)) if b]
+    return "\n\n".join(blocks)

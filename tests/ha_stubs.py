@@ -123,6 +123,7 @@ def load_root_package():
         "notify_action": {"setup_notify_action": None},
         "onboarding_actions": {"setup_onboarding": None},
         "floor_context": {"enrich_api_prompt": None},
+        "broadcast": {"async_ensure_broadcast_label": None, "broadcast_targets": None},
         "tool_schema": {"is_json_serializable": None, "schema_to_openapi": None, "tool_result_to_json": None},
     }
     for sub, attrs in stand_ins.items():

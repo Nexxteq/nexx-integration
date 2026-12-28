@@ -64,6 +64,7 @@ from .label_exposure import setup_label_exposure
 from .notify_action import setup_notify_action
 from .onboarding_actions import setup_onboarding
 from .floor_context import enrich_api_prompt
+from .broadcast import async_ensure_broadcast_label, broadcast_targets
 from .prompt_compact import is_excluded_tool
 from .tool_schema import is_json_serializable, schema_to_openapi, tool_result_to_json
 
@@ -436,6 +437,7 @@ class HGAToolCallbackView(HomeAssistantView):
                 "_set_sensor_state": set_sensor_state,
                 "_query_history": query_history,
                 "_get_camera_image": get_camera_image,
+                "_broadcast_targets": broadcast_targets,
             }
 
             timer_reply = await _timer_tool(self._hass, tool_name, tool_args)
@@ -1161,6 +1163,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # Mirror HA's "conversation" Assist exposure to the EXPOSE_LABEL label.
     setup_label_exposure(hass, entry)
+
+    # Broadcast targets (card #87): the label installers add to sound devices.
+    async_ensure_broadcast_label(hass)
 
     # nexx_integration.send_notification: push to the Nexx app (via Nexx API -> relay).
     setup_notify_action(hass, entry)

@@ -48,3 +48,9 @@ CONF_INSTANCE_SECRET: Final[str] = "instance_secret"  # Shared secret for HMAC s
 # Entity label that gates Assist exposure. Entities carrying this label are
 # exposed to the "conversation" assistant; all others are unexposed.
 EXPOSE_LABEL: Final[str] = "nexxteq_expose"
+
+# Entity label that marks broadcast targets (card #87). Only entities with this
+# label are ever used by the add-on's broadcast_message tool. Created at
+# start-up if missing (HA derives the id from the name).
+BROADCAST_LABEL_NAME: Final[str] = "nexxteq-broadcast"
+BROADCAST_LABEL_ID: Final[str] = "nexxteq_broadcast"
