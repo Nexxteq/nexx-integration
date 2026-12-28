@@ -49,7 +49,8 @@ def _load(labels, entities=(), devices=None, areas=(), states=None, pipeline=Non
         "homeassistant.helpers": {},
         "homeassistant.helpers.label_registry": {"async_get": lambda h: labels},
         "homeassistant.helpers.entity_registry": {
-            "async_get": lambda h: "ER",
+            "async_get": lambda h: NS(async_get=lambda eid: next(
+                (e for e in entities if e.entity_id == eid), None)),
             "async_entries_for_label": lambda reg, lid: [e for e in entities if lid in e.labels],
             "async_entries_for_device": lambda reg, did: [e for e in entities if e.device_id == did],
         },
@@ -242,6 +243,24 @@ def test_play_speaks_on_labelled_and_refuses_others():
     assert mp["announce"] is True and mp["media_content_type"] == "music"
     assert mp["media_content_id"].startswith("media-source://tts/tts.piper?message=Dinner is ready")
     assert "language=en" in mp["media_content_id"] and "'voice': 'amy'" in mp["media_content_id"]
+
+
+def test_play_skips_the_device_being_spoken_to_when_others_play():
+    entities = [_ent("assist_satellite.hub", device_id="hub"), _ent("media_player.kitchen")]
+    states = {"assist_satellite.hub": NS(state="idle", attributes={}),
+              "media_player.kitchen": NS(state="idle", attributes={})}
+    mod, hass = _load(FakeLabels({"nexxteq_broadcast": LABEL}), entities=entities, states=states,
+                      pipeline=NS(tts_engine="tts.piper", tts_language="en", tts_voice=None))
+    mod.PLAY_ERROR_WAIT_S = 0.05
+    data = mod.run(mod.broadcast_play, hass, {
+        "message": "Hi", "entity_ids": ["assist_satellite.hub", "media_player.kitchen"],
+        "_source_device_id": "hub"})["data"]
+    assert data["started"] == ["media_player.kitchen"] and data["here"] == ["assist_satellite.hub"]
+    # asked for that device alone: it plays
+    hass.calls.clear()
+    data = mod.run(mod.broadcast_play, hass, {
+        "message": "Hi", "entity_ids": ["assist_satellite.hub"], "_source_device_id": "hub"})["data"]
+    assert data["started"] == ["assist_satellite.hub"] and data["here"] == []
 
 
 def test_play_without_engine_fails_media_players_only():

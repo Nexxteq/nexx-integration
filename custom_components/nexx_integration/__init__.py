@@ -466,6 +466,17 @@ class HGAToolCallbackView(HomeAssistantView):
             if timer_reply is not None:
                 return web.json_response(timer_reply)
 
+            if tool_name == "_broadcast_play" and isinstance(tool_args, dict):
+                # The device the person speaks to, from this turn's LLM context
+                # (never from the request body).
+                api = self._runtime_data.get_llm_api(conversation_id)
+                tool_args = {
+                    **{k: v for k, v in tool_args.items() if not k.startswith("_")},
+                    "_source_device_id": getattr(
+                        getattr(api, "llm_context", None), "device_id", None
+                    ),
+                }
+
             handler = PRIMITIVES.get(tool_name)
             if handler:
                 try:

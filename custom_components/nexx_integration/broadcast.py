@@ -165,7 +165,9 @@ async def broadcast_play(
     The label is checked again here: an entity id that is not a broadcast
     target is refused, whatever the caller sent. Calls start together; each
     gets PLAY_ERROR_WAIT_S to fail, then keeps playing in the background.
-    Returns {"started": [...], "failed": [{"entity_id", "error"}]}.
+    `_source_device_id` (set by the tool callback from the turn's LLM context)
+    is the device the person speaks to: skipped when other targets play.
+    Returns {"started": [...], "failed": [{"entity_id", "error"}], "here": [...]}.
     """
     message = str(args.get("message") or "").strip()
     wanted = [str(e) for e in args.get("entity_ids") or []]
@@ -174,11 +176,22 @@ async def broadcast_play(
     targets = {t["entity_id"]: t for t in collect_broadcast_targets(hass)}
     voice = house_voice(hass)
     failed: list[dict[str, str]] = []
+    here: list[str] = []
     tasks: dict[str, asyncio.Task] = {}
-    for entity_id in dict.fromkeys(wanted):
+    wanted = list(dict.fromkeys(wanted))
+    playable = [e for e in wanted if e in targets]
+    source = args.get("_source_device_id")
+    ent_reg = er.async_get(hass) if source and len(playable) > 1 else None
+    for entity_id in wanted:
         device = targets.get(entity_id)
         if device is None:
             failed.append({"entity_id": entity_id, "error": "not a broadcast device"})
+            continue
+        if ent_reg is not None and getattr(ent_reg.async_get(entity_id), "device_id", None) == source:
+            # The person is talking to this device: an announce here would cut
+            # its own reply (HA's BroadcastTool skips it too). Only when the
+            # broadcast also goes elsewhere.
+            here.append(entity_id)
             continue
         try:
             domain, service, data = _play_call(hass, device, message, voice)
@@ -199,5 +212,5 @@ async def broadcast_play(
         else:
             started.append(entity_id)
     # No message text in logs (GDPR).
-    _LOGGER.info("Broadcast: started=%s failed=%d", started, len(failed))
-    return {"success": True, "data": {"started": started, "failed": failed}}
+    _LOGGER.info("Broadcast: started=%s failed=%d here=%s", started, len(failed), here)
+    return {"success": True, "data": {"started": started, "failed": failed, "here": here}}
