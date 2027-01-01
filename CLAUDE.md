@@ -55,7 +55,7 @@ nexxteq-integration/
     ├── addon_client.py       # HTTP client for add-on API (conversation, health_check, chat_available)
     ├── app_report_view.py    # HGAAppReportView — app error reports → one ERROR log record (Bug Reporter add-on reads it)
     ├── api_proxy.py          # NexxApiProxyView — authenticated streaming reverse-proxy to the Nexx API add-on
-    ├── remote_access.py      # RemoteAccessView — /api/nexx_remote_access/* (admin only) → Nexx Remote Access add-on
+    ├── remote_access.py      # RemoteAccessView — /api/nexx_remote_access/* (any user; the add-on decides) → Nexx Remote Access add-on
     ├── identity.py           # resolve_request_user_id(): user_id from the authenticated HA user only
     ├── automation_merge.py   # Pure helpers for automations.yaml: upsert_entry, config_hash, check_merge_integrity, atomic_write_text
     ├── notify.py             # send_notification logic: body, POST /api/notifications/send, system-user token
@@ -92,9 +92,12 @@ Flutter app
 ```
 Nexx Remote Access add-on → Supervisor discovery (service nexx_integration, kind remote_access,
   {host, port, secret}) → config_flow.async_step_hassio keeps it in hass.data (no config entry)
-Flutter app (HA admin) → /api/nexx_remote_access/requests | requests/{id}/accept|deny | revoke
-  → integration adds the caller's HA user id + the shared secret → add-on :8100 /api/...
-  Non-admin → 403 not_admin. Add-on missing → 503 remote_access_not_installed.
+Flutter app (any HA user) → /api/nexx_remote_access/requests | requests/{id}/accept|deny | revoke
+  → integration adds the caller's HA user id (POST body ha_user_id, GET header X-Nexx-HA-User-Id)
+  + the shared secret → add-on :8100 /api/...
+  The add-on decides (card #91: its `approvers` option; default HA admins) → 403 not_admin otherwise.
+  Older add-on (GET answer without `approvers`) + non-admin → 403 not_admin here.
+  Add-on missing → 503 remote_access_not_installed.
 ```
 Discovery is accepted only from the add-on slug `nexx_remote_access` / `<repo>_nexx_remote_access`;
 once known, another slug never replaces it (the same add-on may update its secret).

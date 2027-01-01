@@ -167,11 +167,34 @@ def test_get_requests_has_no_body():
     assert s.calls[0][2].get("json") is None
 
 
-def test_non_admin_is_refused_without_calling_the_addon():
-    s = _Session()
+def test_non_admin_post_is_forwarded_and_the_addon_decides():
+    # card #91: approvers may be regular HA users; the add-on checks the user
+    s = _Session(status=204, body=b"")
     resp = run(ra.RemoteAccessView(_hass(s)).post(_req("POST", "revoke", KID), "revoke"))
+    assert resp.status == 204
+    assert s.calls[0][2]["json"] == {"ha_user_id": "u_kid"}
+
+
+def test_get_always_says_who_asks():
+    s = _Session(body=b'{"requests":[],"approvers":["Kid"]}')
+    resp = run(ra.RemoteAccessView(_hass(s)).get(_req("GET", "requests", KID), "requests"))
+    assert resp.status == 200 and json.loads(resp.body)["approvers"] == ["Kid"]
+    assert s.calls[0][2]["headers"] == {"X-Nexx-Remote-Secret": "s3cret", "X-Nexx-HA-User-Id": "u_kid"}
+
+
+def test_non_admin_get_from_an_older_addon_is_refused():
+    # an add-on older than card #91 doesn't check who asks (no "approvers" in its answer)
+    s = _Session(body=b'{"requests":[],"admins":["Owner"]}')
+    resp = run(ra.RemoteAccessView(_hass(s)).get(_req("GET", "requests", KID), "requests"))
     assert resp.status == 403 and json.loads(resp.body) == {"error": "not_admin"}
-    assert s.calls == []
+    resp = run(ra.RemoteAccessView(_hass(s)).get(_req("GET", "requests", ADMIN), "requests"))
+    assert resp.status == 200
+
+
+def test_non_admin_refusal_from_the_addon_passes_through():
+    s = _Session(status=403, body=b'{"error":"not_admin"}')
+    resp = run(ra.RemoteAccessView(_hass(s)).get(_req("GET", "requests", KID), "requests"))
+    assert resp.status == 403 and json.loads(resp.body) == {"error": "not_admin"}
 
 
 def test_unknown_route_404_and_not_installed_503():

@@ -1,20 +1,24 @@
 """Nexx Remote Access: the app's consent calls, forwarded to the add-on (card #37).
 
-``/api/nexx_remote_access/<path>`` (HA auth, **admin users only**) forwards exactly four calls to
+``/api/nexx_remote_access/<path>`` (HA auth, any logged-in user) forwards exactly four calls to
 the Nexx Remote Access add-on on the internal network:
 
-    GET  requests                    pending requests, active session, admin names
-    POST requests/{id}/accept|deny   the admin's answer
+    GET  requests                    pending requests, active session, approver names
+    POST requests/{id}/accept|deny   the approver's answer
     POST revoke                      end the active session now
 
-The caller's HA user id is added by this view (never taken from the request), with the shared
-secret the add-on announced through Supervisor discovery (service ``nexx_integration``,
-``kind: remote_access``). The add-on checks the user again and refuses the installer's own user.
+The caller's HA user id is added by this view (never taken from the request): ``ha_user_id`` in the
+POST body, header ``X-Nexx-HA-User-Id`` on GET, with the shared secret the add-on announced through
+Supervisor discovery (service ``nexx_integration``, ``kind: remote_access``). Who may answer is the
+add-on's choice (card #91: its ``approvers`` option, HA admins by default, never the installer), so
+non-admins are let through. An add-on older than that doesn't check GET callers (no ``approvers`` in
+its answer): then a non-admin gets ``403 not_admin`` here, as before.
 No secrets or house data here: this repo is public.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -35,6 +39,7 @@ _LOGGER = logging.getLogger(__name__)
 DISCOVERY_KIND = "remote_access"
 DATA_KEY = "remote_access"
 SECRET_HEADER = "X-Nexx-Remote-Secret"
+USER_HEADER = "X-Nexx-HA-User-Id"
 _HOST = re.compile(r"[A-Za-z0-9-]{1,63}")  # a Supervisor DNS name, never a URL
 _SLUG = re.compile(r"(?:[a-z0-9]{1,40}_)?nexx_remote_access")
 _ROUTES = (
@@ -89,8 +94,17 @@ def route(method: str, path: str) -> str | None:
     return None
 
 
+def _checks_callers(data: bytes) -> bool:
+    """True if the add-on's GET answer comes from a version that checks who asks (card #91)."""
+    try:
+        parsed = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and isinstance(parsed.get("approvers"), list)
+
+
 class RemoteAccessView(HomeAssistantView):
-    """Admin-only forwarder to the Nexx Remote Access add-on."""
+    """Forwarder to the Nexx Remote Access add-on (the add-on decides who may answer)."""
 
     url = "/api/nexx_remote_access/{path:.*}"
     name = "api:nexx_remote_access"
@@ -101,8 +115,9 @@ class RemoteAccessView(HomeAssistantView):
 
     async def _forward(self, request: web.Request, path: str) -> web.Response:
         user = request.get("hass_user")
-        if not (user and getattr(user, "is_admin", False)):
+        if not (user and getattr(user, "id", None)):
             return web.json_response({"error": "not_admin"}, status=403)
+        is_admin = bool(getattr(user, "is_admin", False))
         upstream_path = route(request.method, path)
         if upstream_path is None:
             return web.json_response({"error": "not_found"}, status=404)
@@ -112,9 +127,12 @@ class RemoteAccessView(HomeAssistantView):
         session = async_get_clientsession(self._hass)
         url = f"http://{cfg['host']}:{cfg['port']}{upstream_path}"
         body = {"ha_user_id": user.id} if request.method == "POST" else None
+        headers = {SECRET_HEADER: cfg["secret"]}
+        if request.method == "GET":
+            headers[USER_HEADER] = user.id
         try:
             async with session.request(
-                request.method, url, json=body, headers={SECRET_HEADER: cfg["secret"]}, timeout=_TIMEOUT
+                request.method, url, json=body, headers=headers, timeout=_TIMEOUT
             ) as resp:
                 data = await resp.read()
                 status = resp.status
@@ -123,6 +141,8 @@ class RemoteAccessView(HomeAssistantView):
             return web.json_response({"error": "remote_access_unreachable"}, status=502)
         if status == 204 or not data:
             return web.Response(status=status)
+        if request.method == "GET" and status == 200 and not is_admin and not _checks_callers(data):
+            return web.json_response({"error": "not_admin"}, status=403)
         return web.Response(status=status, body=data, content_type="application/json")
 
     async def get(self, request: web.Request, path: str) -> web.Response:
